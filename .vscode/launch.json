@@ -1,6 +1,7 @@
 {
     "version": "0.2.0",
     "configurations": [
+
         {
             "name": "Klippy Debug",
             "type": "debugpy",
@@ -8,7 +9,7 @@
             "program": "klippy/klippy.py",
             "console": "integratedTerminal",
             "args": [
-                "klippy/readme/printer.cfg","-v"
+                "klippy/readme/run.cfg","-v"
             ],
         },
         {
@@ -18,7 +19,7 @@
             "program": "klippy/klippy.py",
             "console": "integratedTerminal",
             "args": [
-                "klippy/readme/printer.cfg","-v","-l","/home/pi/klipper/temp/klippy.log"
+                "klippy/readme/run.cfg","-v","-l","/home/pi/klipper/temp/klippy.log"
             ],
         },
         {
