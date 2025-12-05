@@ -1,0 +1,36 @@
+{
+    "version": "0.2.0",
+    "configurations": [
+        {
+            "name": "Klippy Debug",
+            "type": "debugpy",
+            "request": "launch",
+            "program": "klippy/klippy.py",
+            "console": "integratedTerminal",
+            "args": [
+                "klippy/readme/printer.cfg","-v"
+            ],
+        },
+        {
+            "name": "Klippy Debug log",
+            "type": "debugpy",
+            "request": "launch",
+            "program": "klippy/klippy.py",
+            "console": "integratedTerminal",
+            "args": [
+                "klippy/readme/printer.cfg","-v","-l","/home/pi/klipper/temp/klippy.log"
+            ],
+        },
+        {
+            "name": "KlippyConsole Debug",
+            "type": "debugpy",
+            "request": "launch",
+            "program": "klippy/console.py",
+            "console": "integratedTerminal",
+            "args": [
+                "/dev/serial/by-id/usb-Klipper_stm32h723xx_250007001551313433343333-if00"
+            ],
+        }
+      
+    ]
+}

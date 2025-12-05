@@ -1,0 +1,65 @@
+
+# 配置触发器，超时原因4
+trsync_start oid=2 report_clock=130000000 report_ticks=39000000 expire_reason=4
+# 将在report_ticks执行动作 超时后汇报4
+
+#这条指令将步进电机（oid=3）与上面启动的触发器（oid=2）绑定。触发器被触发（无论是检测到原点还是超时），立即停止这个电机。
+stepper_stop_on_trigger oid=3 trsync_oid=2
+
+# 如果在 260,000,000 个时钟周期内还没有完成归位，触发器将判定为超时，并执行stepper_stop_on_trigger来停止电机，同时上报一个错误。
+trsync_set_timeout oid=2 clock=260000000
+
+# 启动回零开关监控，将结果报告给触发器oid=2。
+	# pin_value=1: 表示当限位开关被触发时，其引脚电平为高电平（这与你配置的pull_up=1相匹配）。
+	# trigger_reason=1: 定义了如果检测到这个高电平，触发器oid=2应该报告一个 “原因 1” 的触发事件（通常是 “成功检测到原点”）。
+	# sample_ticks, sample_count: 这些是为了防抖。它会在一段时间内多次采样，只有确认开关状态稳定后才会认定为触发。
+
+
+endstop_home oid=1 clock=130000000 sample_ticks=7800 sample_count=4 rest_ticks=129999 pin_value=1 trsync_oid=2 trigger_reason=1
+
+#使能电机，设定方向，开始加减速运动
+queue_digital_out oid=14 clock=131040000 on_ticks=0
+set_next_step_dir oid=3 dir=0
+queue_step oid=3 interval=132101446 count=1 add=0
+queue_step oid=3 interval=777032 count=1 add=0
+queue_step oid=3 interval=534986 count=1 add=0
+queue_step oid=3 interval=434857 count=1 add=0
+queue_step oid=3 interval=363019 count=5 add=-24906
+queue_step oid=3 interval=242351 count=11 add=-7701
+queue_step oid=3 interval=166920 count=15 add=-2957
+queue_step oid=3 interval=130025 count=327 add=0
+queue_step oid=3 interval=130000 count=200 add=0
+queue_step oid=3 interval=130000 count=200 add=0
+queue_step oid=3 interval=130000 count=200 add=0
+queue_step oid=3 interval=130000 count=200 add=0
+queue_step oid=3 interval=130000 count=200 add=0
+queue_step oid=3 interval=130000 count=200 add=0
+queue_step oid=3 interval=123998 count=16 add=1865
+queue_step oid=3 interval=157919 count=11 add=5390
+queue_step oid=3 interval=220338 count=6 add=16840
+queue_step oid=3 interval=338223 count=2 add=30774
+queue_step oid=3 interval=441875 count=1 add=0
+queue_step oid=3 interval=534987 count=1 add=0
+queue_step oid=3 interval=777032 count=1 add=0
+
+
+# 归经完成，停止监控这个限位开关，并将其状态重置。
+endstop_home oid=1 clock=0 sample_ticks=0 sample_count=0 rest_ticks=0 pin_value=0 trsync_oid=0 trigger_reason=0
+
+
+# 回退
+set_next_step_dir oid=3 dir=1
+queue_step oid=3 interval=3162891 count=1 add=0
+queue_step oid=3 interval=777032 count=1 add=0
+queue_step oid=3 interval=534987 count=1 add=0
+queue_step oid=3 interval=434857 count=1 add=0
+queue_step oid=3 interval=363019 count=5 add=-24906
+queue_step oid=3 interval=242351 count=11 add=-7701
+queue_step oid=3 interval=166915 count=15 add=-2956
+queue_step oid=3 interval=130025 count=335 add=0
+queue_step oid=3 interval=134367 count=15 add=3475
+queue_step oid=3 interval=189682 count=8 add=10175
+queue_step oid=3 interval=279322 count=4 add=31082
+queue_step oid=3 interval=438304 count=1 add=0
+queue_step oid=3 interval=534987 count=1 add=0
+queue_step oid=3 interval=777032 count=1 add=0

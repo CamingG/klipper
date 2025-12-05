@@ -1,0 +1,18 @@
+
+
+# 重置步进时钟（以当前时钟+频率为起点，确保时间基准正确）
+reset_step_clock oid=3 clock={clock + freq/100}
+
+# 加速阶段：4000脉冲，interval从16000线性减小到3000（1秒内完成）
+# add=-3.25（近似值），使4000脉冲后间隔从16000降至3000
+queue_step oid=3 interval=160000 count=40000 add=-3
+
+# 匀速阶段：4000脉冲，interval保持3000（1秒内完成）
+# add=0保持间隔不变
+queue_step oid=3 interval=40000 count=40000 add=0
+
+# 减速阶段：4000脉冲，interval从3000线性增大到16000（1秒内完成）
+# add=3.25（近似值），使4000脉冲后间隔从3000升至16000
+queue_step oid=3 interval=40000 count=40000 add=3
+
+

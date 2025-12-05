@@ -1,0 +1,133 @@
+reset_step_clock oid=3 clock={clock + freq/100}
+
+# 1 (低音Do, C4) -  (1秒)
+# 频率: 261.63 Hz
+queue_step oid=3 interval=198753 count=2616 add=0
+
+# 2 (Re, D4) - 四分音符 (1秒)
+# 频率: 293.66 Hz
+queue_step oid=3 interval=177075 count=2936 add=0
+
+# 3 (Mi, E4) - 四分音符 (1秒)
+# 频率: 329.63 Hz
+queue_step oid=3 interval=157753 count=3296 add=0
+
+# 4 (Fa, F4) - 四分音符 (1秒)
+# 频率: 349.23 Hz
+queue_step oid=3 interval=148899 count=3492 add=0
+
+# 5 (Sol, G4) - 四分音符 (1秒)
+# 频率: 392.00 Hz
+queue_step oid=3 interval=132653 count=3920 add=0
+
+# 6 (La, A4) - 四分音符 (1秒)
+# 频率: 440.00 Hz
+queue_step oid=3 interval=118181 count=4400 add=0
+
+# 7 (Si, B4) - 四分音符 (1秒)
+# 频率: 493.88 Hz
+queue_step oid=3 interval=105289 count=4939 add=0
+
+# -------------------- 中音区 (C5 - B5) --------------------
+
+# 8 (高音Do, C5) - 四分音符 (1秒)
+# 频率: 523.25 Hz
+queue_step oid=3 interval=99380 count=5233 add=0
+
+# 9 (高音Re, D5) - 四分音符 (1秒)
+# 频率: 587.33 Hz
+queue_step oid=3 interval=88537 count=5873 add=0
+
+# 10 (高音Mi, E5) - 四分音符 (1秒)
+# 频率: 659.25 Hz
+queue_step oid=3 interval=78876 count=6593 add=0
+
+# 11 (高音Fa, F5) - 四分音符 (1秒)
+# 频率: 698.46 Hz
+queue_step oid=3 interval=74449 count=6985 add=0
+
+# 12 (高音Sol, G5) - 四分音符 (1秒)
+# 频率: 783.99 Hz
+queue_step oid=3 interval=66327 count=7840 add=0
+
+# 13 (高音La, A5) - 四分音符 (1秒)
+# 频率: 880.00 Hz
+queue_step oid=3 interval=59090 count=8800 add=0
+
+# 14 (高音Si, B5) - 四分音符 (1秒)
+# 频率: 987.77 Hz
+queue_step oid=3 interval=52644 count=9878 add=0
+
+# -------------------- 高音区 (C6) --------------------
+
+# 15 (倍高音Do, C6) - 四分音符 (1秒)
+# 频率: 1046.50 Hz
+queue_step oid=3 interval=49689 count=10465 add=0
+
+# -------------------- 超高音区 (D6 - C8) --------------------
+
+# 16 (倍高音Re, D6) - 四分音符 (1秒)
+# 频率: 1174.66 Hz
+queue_step oid=3 interval=44267 count=11747 add=0
+
+# 17 (倍高音Mi, E6) - 四分音符 (1秒)
+# 频率: 1318.51 Hz
+queue_step oid=3 interval=39438 count=13185 add=0
+
+# 18 (倍高音Fa, F6) - 四分音符 (1秒)
+# 频率: 1396.91 Hz
+queue_step oid=3 interval=37225 count=13969 add=0
+
+# 19 (倍高音Sol, G6) - 四分音符 (1秒)
+# 频率: 1567.98 Hz
+queue_step oid=3 interval=33164 count=15680 add=0
+
+# 20 (倍高音La, A6) - 四分音符 (1秒)
+# 频率: 1760.00 Hz
+queue_step oid=3 interval=29545 count=17600 add=0
+
+# 21 (倍高音Si, B6) - 四分音符 (1秒)
+# 频率: 1975.53 Hz
+queue_step oid=3 interval=26322 count=19755 add=0
+
+# 22 (倍倍高音Do, C7) - 四分音符 (1秒)
+# 频率: 2093.00 Hz
+queue_step oid=3 interval=24845 count=20930 add=0
+
+
+##接近极限频率
+
+# 23 (倍倍高音Re, D7) - 四分音符 (1秒)
+# 频率: 2349.32 Hz
+#queue_step oid=3 interval=22133 count=23493 add=0
+
+# 24 (倍倍高音Mi, E7) - 四分音符 (1秒)
+# 频率: 2637.02 Hz
+#queue_step oid=3 interval=19699 count=26370 add=0
+
+# 25 (倍倍高音Fa, F7) - 四分音符 (1秒)
+# 频率: 2793.83 Hz
+#queue_step oid=3 interval=18612 count=27938 add=0
+
+# 26 (倍倍高音Sol, G7) - 四分音符 (1秒)
+# 频率: 3135.96 Hz
+#queue_step oid=3 interval=16582 count=31360 add=0
+
+# 27 (倍倍高音La, A7) - 四分音符 (1秒)
+# 频率: 3520.00 Hz
+#queue_step oid=3 interval=14773 count=35200 add=0
+
+# 28 (倍倍高音Si, B7) - 四分音符 (1秒)
+# 频率: 3951.07 Hz
+#queue_step oid=3 interval=13161 count=39511 add=0
+
+# 29 (倍倍倍高音Do, C8) - 四分音符 (1秒)
+# 频率: 4186.01 Hz
+#queue_step oid=3 interval=12422 count=41860 add=0
+
+
+# 29 逐步降低
+# 频率: 4186.01 Hz
+queue_step oid=3 interval=24845 count=20000 add=3
+
+

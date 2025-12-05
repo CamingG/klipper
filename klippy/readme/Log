@@ -1,0 +1,39 @@
+COMMAND：queue_step oid=3 interval=30000 count=4000 add=0
+
+（MCU WorkTIME）：00:11:09.660784（ticks：348288165975）
+
+COMMAND：queue_step oid=3 interval=30000 count=4000 add=0
+
+（MCU WorkTIME）：00:11:24.660519（ticks：355950292807）
+
+043.015: shutdown clock=3764653335 static_string_id=Timer too close
+
+043.015: #output: RG Firmware: Init completed
+046.192: stats count=126 sum=50982 sumsq=134731第一次执行成功 第二次失败了
+
+
+739.204: uptime high=167 clock=699995470
+739.413: stats count=136 sum=57202 sumsq=156991
+get_uptime
+COMMAND：get_uptime
+（MCU WorkTIME）：00:23:02.1380102（ticks：718693147356）
+740.617: uptime high=167 clock=1434543148
+get_uptime
+COMMAND：get_uptime
+（MCU WorkTIME）：00:23:03.1380146（ticks：719236021293）
+741.661: uptime high=167 clock=1977344800
+get_uptime
+COMMAND：get_uptime
+（MCU WorkTIME）：00:23:03.1380986（ticks：719673055002）
+742.501: uptime high=167 clock=2414398786
+get_uptime
+COMMAND：get_uptime
+（MCU WorkTIME）：00:23:05.1380428（ticks：720423000884）
+743.943: uptime high=167 clock=3164349534
+
+
+
+739.204   high 167  clock 699995470
+743.943   high 167     clock 3164349534
+
+

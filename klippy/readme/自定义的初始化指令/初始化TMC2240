@@ -1,0 +1,54 @@
+
+
+
+
+
+
+
+# 可直接进行初始化
+allocate_oids count=2
+
+config_stepper oid=1 step_pin=PB8 dir_pin=PB7 invert_step=0 step_pulse_ticks=1040
+config_digital_out oid=0 pin=PE0 value=1 default_value=1 max_duration=0
+
+finalize_config crc=0
+
+
+
+
+
+
+
+
+set_next_step_dir oid=1 dir=0
+
+queue_digital_out oid=0 clock={clock + freq/100} on_ticks=0
+
+
+reset_step_clock oid=1 clock={clock + freq/100}
+
+queue_step oid=1 interval=102000 count=4000 add=0
+
+
+
+
+set_next_step_dir oid=9 dir=0
+
+queue_digital_out oid=16 clock={clock + freq/100} on_ticks=0
+
+
+reset_step_clock oid=9 clock={clock + freq/100}
+
+queue_step oid=9 interval=102000 count=4000 add=0
+
+
+
+queue_digital_out oid=16 clock={clock + freq/100} on_ticks=1
+
+
+set_next_step_dir oid=9 dir=1
+
+
+
+queue_digital_out oid=16 clock={clock + freq/100} on_ticks=1
+

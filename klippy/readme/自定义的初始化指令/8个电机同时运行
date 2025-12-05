@@ -1,0 +1,135 @@
+# ==============================================================================
+# 1. 硬件配置 (Hardware Configuration)
+# 为8个电机分配ID和引脚
+# ==============================================================================
+# 总共需要 8个步进电机 + 8个使能引脚 = 16个对象ID
+allocate_oids count=16
+
+# ------------------------------
+# 电机1 (Motor 1) - 对应 stepper_x
+# ------------------------------
+config_stepper oid=1 step_pin=PE6 dir_pin=PE5 invert_step=0 step_pulse_ticks=1040
+config_digital_out oid=0 pin=PC14 value=1 default_value=1 max_duration=0
+
+# ------------------------------
+# 电机2 (Motor 2) - 对应 stepper_y
+# ------------------------------
+config_stepper oid=3 step_pin=PE2 dir_pin=PE1 invert_step=0 step_pulse_ticks=1040
+config_digital_out oid=2 pin=PE4 value=1 default_value=1 max_duration=0
+
+# ------------------------------
+# 电机3 (Motor 3) - 对应 stepper_z
+# ------------------------------
+config_stepper oid=5 step_pin=PB8 dir_pin=PB7 invert_step=0 step_pulse_ticks=1040
+config_digital_out oid=4 pin=PE0 value=1 default_value=1 max_duration=0
+
+# ------------------------------
+# 电机4 (Motor 4) - 对应 stepper_z1 (第二个Z轴)
+# ------------------------------
+config_stepper oid=7 step_pin=PB4 dir_pin=PB3 invert_step=0 step_pulse_ticks=1040
+config_digital_out oid=6 pin=PB6 value=1 default_value=1 max_duration=0
+
+# ------------------------------
+# 电机5 (Motor 5) - 对应 extruder
+# ------------------------------
+config_stepper oid=9 step_pin=PG13 dir_pin=PG12 invert_step=0 step_pulse_ticks=1040
+config_digital_out oid=8 pin=PG15 value=1 default_value=1 max_duration=0
+
+# ------------------------------
+# 电机6 (Motor 6) - 对应 extruder1
+# ------------------------------
+config_stepper oid=11 step_pin=PG9 dir_pin=PD7 invert_step=0 step_pulse_ticks=1040
+config_digital_out oid=10 pin=PG11 value=1 default_value=1 max_duration=0
+
+# ------------------------------
+# 电机7 (Motor 7) - 对应 extruder2
+# ------------------------------
+config_stepper oid=13 step_pin=PD4 dir_pin=PD3 invert_step=0 step_pulse_ticks=1040
+config_digital_out oid=12 pin=PD6 value=1 default_value=1 max_duration=0
+
+# ------------------------------
+# 电机8 (Motor 8) - 对应 extruder3
+# ------------------------------
+config_stepper oid=15 step_pin=PC7 dir_pin=PC8 invert_step=0 step_pulse_ticks=1040
+config_digital_out oid=14 pin=PD2 value=1 default_value=1 max_duration=0
+
+# 完成硬件配置
+finalize_config crc=0
+
+# ==============================================================================
+# 2. 运动指令 (Motion Commands)
+# 让8个电机同时开始并完成相同的运动
+# ==============================================================================
+
+# ------------------------------
+# 步骤1: 设置运动方向
+# 你可以为每个电机设置不同的方向 (0 或 1)
+# 这里我们让奇数号电机正转，偶数号电机反转，仅作为示例
+# ------------------------------
+set_next_step_dir oid=1 dir=0  # 电机1: 正转
+set_next_step_dir oid=3 dir=1  # 电机2: 反转
+set_next_step_dir oid=5 dir=0  # 电机3: 正转
+set_next_step_dir oid=7 dir=1  # 电机4: 反转
+set_next_step_dir oid=9 dir=0  # 电机5: 正转
+set_next_step_dir oid=11 dir=1 # 电机6: 反转
+set_next_step_dir oid=13 dir=0 # 电机7: 正转
+set_next_step_dir oid=15 dir=1 # 电机8: 反转
+
+# ------------------------------
+# 步骤2: 同步启用所有电机
+# 使用 {clock + freq/100} 确保所有电机在同一时刻被启用
+# ------------------------------
+queue_digital_out oid=0  clock={clock + freq/100} on_ticks=0
+queue_digital_out oid=2  clock={clock + freq/100} on_ticks=0
+queue_digital_out oid=4  clock={clock + freq/100} on_ticks=0
+queue_digital_out oid=6  clock={clock + freq/100} on_ticks=0
+queue_digital_out oid=8  clock={clock + freq/100} on_ticks=0
+queue_digital_out oid=10 clock={clock + freq/100} on_ticks=0
+queue_digital_out oid=12 clock={clock + freq/100} on_ticks=0
+queue_digital_out oid=14 clock={clock + freq/100} on_ticks=0
+
+# 重置所有电机的步进时钟，使其同步
+reset_step_clock oid=1  clock={clock + freq/100}
+reset_step_clock oid=3  clock={clock + freq/100}
+reset_step_clock oid=5  clock={clock + freq/100}
+reset_step_clock oid=7  clock={clock + freq/100}
+reset_step_clock oid=9  clock={clock + freq/100}
+reset_step_clock oid=11 clock={clock + freq/100}
+reset_step_clock oid=13 clock={clock + freq/100}
+reset_step_clock oid=15 clock={clock + freq/100}
+
+# ------------------------------
+# 步骤3: 同步执行运动序列 (加减速)
+# 这是一个三段式运动：加速 -> 匀速 -> 减速
+# 所有电机执行完全相同的运动参数，以保证同步
+# ------------------------------
+# --- 阶段1: 加速阶段 ---
+queue_step oid=1  interval=160000 count=40000 add=-3
+queue_step oid=3  interval=160000 count=40000 add=-3
+queue_step oid=5  interval=160000 count=40000 add=-3
+queue_step oid=7  interval=160000 count=40000 add=-3
+queue_step oid=9  interval=160000 count=40000 add=-3
+queue_step oid=11 interval=160000 count=40000 add=-3
+queue_step oid=13 interval=160000 count=40000 add=-3
+queue_step oid=15 interval=160000 count=40000 add=-3
+
+# --- 阶段2: 匀速阶段 ---
+queue_step oid=1  interval=40000 count=40000 add=0
+queue_step oid=3  interval=40000 count=40000 add=0
+queue_step oid=5  interval=40000 count=40000 add=0
+queue_step oid=7  interval=40000 count=40000 add=0
+queue_step oid=9  interval=40000 count=40000 add=0
+queue_step oid=11 interval=40000 count=40000 add=0
+queue_step oid=13 interval=40000 count=40000 add=0
+queue_step oid=15 interval=40000 count=40000 add=0
+
+# --- 阶段3: 减速阶段 ---
+queue_step oid=1  interval=40000 count=40000 add=3
+queue_step oid=3  interval=40000 count=40000 add=3
+queue_step oid=5  interval=40000 count=40000 add=3
+queue_step oid=7  interval=40000 count=40000 add=3
+queue_step oid=9  interval=40000 count=40000 add=3
+queue_step oid=11 interval=40000 count=40000 add=3
+queue_step oid=13 interval=40000 count=40000 add=3
+queue_step oid=15 interval=40000 count=40000 add=3
+

@@ -1,0 +1,71 @@
+# 分配16个对象ID，用于后续的所有配置
+allocate_oids count=16
+
+# ==============================================================================
+# 使能引脚配置 (Digital Outputs)
+# 注意：Manta M8P的使能引脚为低电平有效（Active Low），
+# 因此默认值设置为1（高电平）表示初始时关闭电机，这是安全惯例。
+# Klipper在需要时会自动将其拉低（设置为0）以启用电机。
+# ==============================================================================
+
+# Motor1 (X轴) 使能引脚
+config_digital_out oid=0 pin=PC14 value=1 default_value=1 max_duration=0
+
+# Motor2 (Y轴) 使能引脚
+config_digital_out oid=1 pin=PE4 value=1 default_value=1 max_duration=0
+
+# Motor3 (Z轴) 使能引脚
+config_digital_out oid=2 pin=PE0 value=1 default_value=1 max_duration=0
+
+# Motor4 (Z1轴) 使能引脚
+config_digital_out oid=3 pin=PB6 value=1 default_value=1 max_duration=0
+
+# Motor5 (Extruder0) 使能引脚
+config_digital_out oid=4 pin=PG15 value=1 default_value=1 max_duration=0
+
+# Motor6 (Extruder1) 使能引脚
+config_digital_out oid=5 pin=PG11 value=1 default_value=1 max_duration=0
+
+# Motor7 (Extruder2) 使能引脚
+config_digital_out oid=6 pin=PD6 value=1 default_value=1 max_duration=0
+
+# Motor8 (Extruder3) 使能引脚
+config_digital_out oid=7 pin=PD2 value=1 default_value=1 max_duration=0
+
+# ==============================================================================
+# 电机驱动配置 (Stepper Motors)
+# 每个电机都需要一个独立的oid。
+# step_pulse_ticks 的值取决于你的MCU时钟，1040是STM32H7系列的典型值。
+# ==============================================================================
+
+# Motor1 (X轴) 步进电机
+config_stepper oid=8 step_pin=PE6 dir_pin=PE5 invert_step=0 step_pulse_ticks=1040
+
+# Motor2 (Y轴) 步进电机
+config_stepper oid=9 step_pin=PE2 dir_pin=PE1 invert_step=0 step_pulse_ticks=1040
+
+# Motor3 (Z轴) 步进电机
+config_stepper oid=10 step_pin=PB8 dir_pin=PB7 invert_step=0 step_pulse_ticks=1040
+
+# Motor4 (Z1轴) 步进电机
+config_stepper oid=11 step_pin=PB4 dir_pin=PB3 invert_step=0 step_pulse_ticks=1040
+
+# Motor5 (Extruder0) 步进电机
+config_stepper oid=12 step_pin=PG13 dir_pin=PG12 invert_step=0 step_pulse_ticks=1040
+
+# Motor6 (Extruder1) 步进电机
+config_stepper oid=13 step_pin=PG9 dir_pin=PD7 invert_step=0 step_pulse_ticks=1040
+
+# Motor7 (Extruder2) 步进电机
+config_stepper oid=14 step_pin=PD4 dir_pin=PD3 invert_step=0 step_pulse_ticks=1040
+
+# Motor8 (Extruder3) 步进电机
+config_stepper oid=15 step_pin=PC7 dir_pin=PC8 invert_step=0 step_pulse_ticks=1040
+
+# ==============================================================================
+# 配置结束
+# ==============================================================================
+finalize_config crc=0
+
+
+

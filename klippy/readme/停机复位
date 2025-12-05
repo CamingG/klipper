@@ -1,0 +1,12 @@
+# 清除异常停机
+clear_shutdown
+# 使能
+set_digital_out pin=PC14 value=0
+# 设置方向
+set_next_step_dir oid=3 dir=1
+# 获取电机当前位置
+stepper_get_position oid=3
+# 获取配置状态
+get_config
+
+

@@ -1,0 +1,84 @@
+# 写入配置
+
+allocate_oids count=20
+
+# 配置 SPI 总线。定义了一个软件模拟的 SPI 总线（sw_bus），指定了 MISO, MOSI, SCLK 和 CS 引脚。用于和驱动器通讯
+config_spi oid=0 pin=PB9 cs_active_high=0
+spi_set_sw_bus oid=0 miso_pin=PG7 mosi_pin=PG6 sclk_pin=PG8 mode=3 pulse_ticks=130
+
+# 模拟输入
+config_analog_in oid=11 pin=PB1
+config_analog_in oid=17 pin=PB0
+
+# 数字输出  max_duration 限制了该输出高电平的最长时间，是一种安全机制，防止因软件卡死导致硬件一直工作。
+config_digital_out oid=12 pin=PF5 value=0 default_value=0 max_duration=1560000000
+set_digital_out_pwm_cycle oid=12 cycle_ticks=52000000
+
+config_digital_out oid=13 pin=PF7 value=0 default_value=0 max_duration=0
+set_digital_out_pwm_cycle oid=13 cycle_ticks=5200000
+
+config_digital_out oid=18 pin=PA0 value=0 default_value=0 max_duration=1560000000
+set_digital_out_pwm_cycle oid=18 cycle_ticks=52000000
+
+# 原点开关 pull_up=1 表示启用内部上拉电阻
+config_endstop oid=1 pin=PF4 pull_up=1
+# 触发器 同步事件机制
+config_trsync oid=2
+# 电机配置
+config_stepper oid=3 step_pin=PE6 dir_pin=PE5 invert_step=0 step_pulse_ticks=1040
+# 使能引脚
+config_digital_out oid=14 pin=PC14 value=1 default_value=1 max_duration=0
+
+
+config_endstop oid=4 pin=PF3 pull_up=1
+config_trsync oid=5
+config_stepper oid=6 step_pin=PE2 dir_pin=PE1 invert_step=0 step_pulse_ticks=1040
+config_digital_out oid=15 pin=PE4 value=1 default_value=1 max_duration=0
+
+
+config_endstop oid=7 pin=PF2 pull_up=1
+config_trsync oid=8
+config_stepper oid=9 step_pin=PB8 dir_pin=PB7 invert_step=4294967295 step_pulse_ticks=52
+config_digital_out oid=16 pin=PE0 value=1 default_value=1 max_duration=0
+
+#挤出机
+config_stepper oid=10 step_pin=PG13 dir_pin=PG12 invert_step=0 step_pulse_ticks=1040
+config_digital_out oid=19 pin=PG15 value=1 default_value=1 max_duration=0
+
+
+finalize_config crc=3166305883
+
+# 初始化模拟输入
+
+query_analog_in oid=11 clock=577200000 sample_ticks=520000 sample_count=8 rest_ticks=156000000 min_value=3 max_value=32760 range_check_count=4
+query_analog_in oid=17 clock=608400000 sample_ticks=520000 sample_count=8 rest_ticks=156000000 min_value=0 max_value=32760 range_check_count=4
+
+# 初始化PWM输出
+queue_digital_out oid=12 clock=104000000 on_ticks=0
+queue_digital_out oid=13 clock=104000000 on_ticks=0
+queue_digital_out oid=18 clock=104000000 on_ticks=0
+
+
+# 配置SPI
+spi_send oid=0 data=b'\x8a\x00\x00\x00\x00'
+spi_send oid=0 data=b'\x8b\x00\x00\x00\xf0'
+spi_send oid=0 data=b'\x90\x04\x06\x1f\x1f'
+spi_send oid=0 data=b'\xec4A\x01S'
+spi_send oid=0 data=b'\xe0\xaa\xaa\xb5T'
+spi_send oid=0 data=b'\xe1J\x95T\xaa'
+spi_send oid=0 data=b'\xe2$I))'
+spi_send oid=0 data=b'\xe3\x10\x10B"'
+spi_send oid=0 data=b'\xe4\xfb\xff\xff\xff'
+spi_send oid=0 data=b'\xe5\xb5\xbbw}'
+spi_send oid=0 data=b'\xe6I)UV'
+spi_send oid=0 data=b'\xe7\x00@B"'
+spi_send oid=0 data=b'\xe8\xff\xff\x80V'
+spi_send oid=0 data=b'\xe9\x00\xf7\x00\x00'
+spi_send oid=0 data=b'\x93\x00\x00\x00\x00'
+spi_send oid=0 data=b'\x80\x00\x00\x00\x0c'
+spi_send oid=0 data=b'\x94\x00\x00\x00\x00'
+spi_send oid=0 data=b'\x95\x00\x00\x00\x00'
+spi_send oid=0 data=b'\xed\x00\x00\x00\x00'
+spi_send oid=0 data=b'\xf0\xc4\x0c\x00\x1d'
+spi_send oid=0 data=b'\x91\x00\x00\x00\n'
+spi_send oid=0 data=b'\xf4\x00\x00\x02\x00'

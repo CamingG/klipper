@@ -1,0 +1,111 @@
+allocate_oids count=3
+
+
+
+
+config_spi oid=0 pin=PB9 cs_active_high=0
+spi_set_sw_bus oid=0 miso_pin=PG7 mosi_pin=PG6 sclk_pin=PG8 mode=3 pulse_ticks=130
+
+
+config_stepper oid=1 step_pin=PB8 dir_pin=PB7 invert_step=0 step_pulse_ticks=1040
+config_digital_out oid=2 pin=PE0 value=1 default_value=1 max_duration=0
+
+
+
+finalize_config crc=66666
+
+
+
+set_next_step_dir oid=1 dir=0
+
+queue_digital_out oid=2 clock={clock + freq/100} on_ticks=0
+
+
+
+reset_step_clock oid=1 clock={clock + freq/100}
+
+queue_step oid=1 interval=102000 count=4000 add=0
+
+queue_digital_out oid=2 clock={clock + freq/100} on_ticks=1
+
+
+
+
+
+
+
+# 代码生成的初始化
+spi_send oid=0 data=800000000C
+spi_send oid=0 data=8A00000000
+spi_send oid=0 data=8B000000A0
+spi_send oid=0 data=9004061F1F
+spi_send oid=0 data=910000000A
+spi_send oid=0 data=93000FFFFF
+spi_send oid=0 data=94000BBB77
+spi_send oid=0 data=9500049295
+spi_send oid=0 data=EC34410153
+spi_send oid=0 data=ED00000000
+spi_send oid=0 data=F0C40C001D
+spi_send oid=0 data=F400000200
+spi_send oid=0 data=E0AAAAAB55
+spi_send oid=0 data=E14A9554AA
+spi_send oid=0 data=E224492929
+spi_send oid=0 data=E310104222
+spi_send oid=0 data=E4FBFFFFFF
+spi_send oid=0 data=E5B5BB777D
+spi_send oid=0 data=E649295556
+spi_send oid=0 data=E700404222
+spi_send oid=0 data=E8FFFF8056
+spi_send oid=0 data=E900F70000
+
+
+# 自动配置SPI（修正后格式）
+spi_send oid=0 data=8a00000000
+spi_send oid=0 data=8b000000a0
+spi_send oid=0 data=9004061f1f
+spi_send oid=0 data=ec34410153
+spi_send oid=0 data=e0aaaab554
+spi_send oid=0 data=e14a9554aa
+spi_send oid=0 data=e224492929
+spi_send oid=0 data=e310104222
+spi_send oid=0 data=e4fbffffff
+spi_send oid=0 data=e5b5bb777d
+spi_send oid=0 data=e649295556
+spi_send oid=0 data=e700404222
+spi_send oid=0 data=e8ffff8056
+spi_send oid=0 data=e900f70000
+spi_send oid=0 data=9300000000
+spi_send oid=0 data=800000000c
+spi_send oid=0 data=9400000000
+spi_send oid=0 data=9500000000
+spi_send oid=0 data=ed00000000
+spi_send oid=0 data=f0c40c001d
+spi_send oid=0 data=910000000a
+spi_send oid=0 data=f400000200
+
+
+
+
+# 配置SPI
+spi_send oid=0 data=b'\x8a\x00\x00\x00\x00'
+spi_send oid=0 data=b'\x8b\x00\x00\x00\xf0'
+spi_send oid=0 data=b'\x90\x04\x06\x1f\x1f'
+spi_send oid=0 data=b'\xec4A\x01S'
+spi_send oid=0 data=b'\xe0\xaa\xaa\xb5T'
+spi_send oid=0 data=b'\xe1J\x95T\xaa'
+spi_send oid=0 data=b'\xe2$I))'
+spi_send oid=0 data=b'\xe3\x10\x10B"'
+spi_send oid=0 data=b'\xe4\xfb\xff\xff\xff'
+spi_send oid=0 data=b'\xe5\xb5\xbbw}'
+spi_send oid=0 data=b'\xe6I)UV'
+spi_send oid=0 data=b'\xe7\x00@B"'
+spi_send oid=0 data=b'\xe8\xff\xff\x80V'
+spi_send oid=0 data=b'\xe9\x00\xf7\x00\x00'
+spi_send oid=0 data=b'\x93\x00\x00\x00\x00'
+spi_send oid=0 data=b'\x80\x00\x00\x00\x0c'
+spi_send oid=0 data=b'\x94\x00\x00\x00\x00'
+spi_send oid=0 data=b'\x95\x00\x00\x00\x00'
+spi_send oid=0 data=b'\xed\x00\x00\x00\x00'
+spi_send oid=0 data=b'\xf0\xc4\x0c\x00\x1d'
+spi_send oid=0 data=b'\x91\x00\x00\x00\n'
+spi_send oid=0 data=b'\xf4\x00\x00\x02\x00'
