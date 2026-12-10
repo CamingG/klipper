@@ -22,7 +22,11 @@
 struct rss6_stepper {
     struct stepper_kinematics sk;
     int leg;                 // leg index 0..5
-    double roll, pitch, yaw; // platform pose in radians
+    double roll, pitch, yaw; // platform pose in radians (fallback / RSS6_POSE)
+    // Optional pose trapqs (roll/pitch/yaw).  When set, the pose used at each
+    // step is sampled from these queues at the absolute print time, enabling
+    // G1 X/Y/Z + A/B/C trajectory-linked attitude.  NULL => use global pose.
+    struct trapq *pose_tq[3];
     // Precomputed static shoulder point A[leg]
     double Ax, Ay, Az;
     // Geometry (mm, radians)
@@ -34,15 +38,54 @@ struct rss6_stepper {
     double plat_height;   // Hz
 };
 
+// Sample a pose trapq at absolute print time `print_time`.  The pose trapq is
+// written by the virtual A/B/C axes with the same print_time base as the main
+// XYZ trapq, so the active move is the one covering this instant.  Moves that
+// have been processed may live in either `moves` or `history` (see
+// motion_queuing.py finalize), so both lists are searched.  Returns `fallback`
+// if no move covers the instant (e.g. pose axis idle) so the caller keeps its
+// last pose.
+static double
+rss6_pose_sample(struct trapq *tq, double print_time, double fallback)
+{
+    if (tq == NULL)
+        return fallback;
+    struct move *m;
+    // Moves in `moves` are ordered oldest->newest; find the one covering t.
+    list_for_each_entry(m, &tq->moves, node) {
+        if (m->move_t <= 0.)
+            continue;             // sentinel
+        double mt = print_time - m->print_time;
+        if (mt < 0.)
+            break;                // future move
+        if (mt <= m->move_t)
+            return move_get_coord(m, mt).x;
+    }
+    // Processed moves live in `history` (also ordered).  Pick the covering
+    // one; if several overlap, the last covering move is the most recent.
+    double result = fallback;
+    list_for_each_entry(m, &tq->history, node) {
+        if (m->move_t <= 0.)
+            continue;
+        double mt = print_time - m->print_time;
+        if (mt < 0.)
+            continue;
+        if (mt <= m->move_t)
+            result = move_get_coord(m, mt).x;
+    }
+    return result;
+}
+
 // Apply Sr = Rz(yaw)*Ry(pitch)*Rx(roll) to vector v, write to out.
 // This is the exact analogue of _mat_vec(Sr, v) in rss_math.py.
 static void
-rss6_rotate(struct rss6_stepper *rs, double vx, double vy, double vz,
+rss6_rotate(double roll, double pitch, double yaw,
+            double vx, double vy, double vz,
             double *ox, double *oy, double *oz)
 {
-    double cp = cos(rs->pitch), sp = sin(rs->pitch);
-    double cr = cos(rs->roll),  sr = sin(rs->roll);
-    double cy = cos(rs->yaw),   sy = sin(rs->yaw);
+    double cp = cos(pitch), sp = sin(pitch);
+    double cr = cos(roll),  sr = sin(roll);
+    double cy = cos(yaw),   sy = sin(yaw);
     // Rx(roll)
     double x1 = vx;
     double y1 = vy * cr - vz * sr;
@@ -66,6 +109,18 @@ rss6_stepper_calc_position(struct stepper_kinematics *sk, struct move *m,
     struct coord c = move_get_coord(m, move_time);
     double px = c.x, py = c.y, pz = c.z;
 
+    // Attitude: sample the pose trapqs at this step's absolute time when the
+    // virtual A/B/C axes are configured; otherwise use the global pose set
+    // by RSS6_POSE.  Sampling is per-step, so attitude follows the trajectory
+    // continuously (G1 X/Y/Z + A/B/C linkage) and feeds the same IK.
+    double roll = rs->roll, pitch = rs->pitch, yaw = rs->yaw;
+    if (rs->pose_tq[0] != NULL || rs->pose_tq[1] != NULL
+        || rs->pose_tq[2] != NULL) {
+        double abs_time = m->print_time + move_time;
+        roll = rss6_pose_sample(rs->pose_tq[0], abs_time, roll);
+        pitch = rss6_pose_sample(rs->pose_tq[1], abs_time, pitch);
+        yaw = rss6_pose_sample(rs->pose_tq[2], abs_time, yaw);
+    }
     double s0i = rs->base_angle;
     double cs = cos(s0i), ss = sin(s0i);
 
@@ -79,7 +134,7 @@ rss6_stepper_calc_position(struct stepper_kinematics *sk, struct move *m,
 
     // c = Sr * C_local + Sp
     double cx, cy, cz;
-    rss6_rotate(rs, clx, cly, clz, &cx, &cy, &cz);
+    rss6_rotate(roll, pitch, yaw, clx, cly, clz, &cx, &cy, &cz);
     cx += px; cy += py; cz += pz;
 
     // ac = c - A
@@ -141,4 +196,18 @@ rss6_stepper_set_pose(struct stepper_kinematics *sk,
     rs->roll = roll;
     rs->pitch = pitch;
     rs->yaw = yaw;
+}
+
+// Attach optional pose trapqs (one per attitude axis: roll/pitch/yaw).
+// Pass NULL for an axis to keep using the global pose for that component.
+void __visible
+rss6_stepper_set_pose_trapqs(struct stepper_kinematics *sk,
+                             struct trapq *tq_roll,
+                             struct trapq *tq_pitch,
+                             struct trapq *tq_yaw)
+{
+    struct rss6_stepper *rs = container_of(sk, struct rss6_stepper, sk);
+    rs->pose_tq[0] = tq_roll;
+    rs->pose_tq[1] = tq_pitch;
+    rs->pose_tq[2] = tq_yaw;
 }

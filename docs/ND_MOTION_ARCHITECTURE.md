@@ -12,8 +12,9 @@
 2. **一次联动最多三轴**，但**任意三个轴都能组合**（XYA、UVW、XZB…）。
 3. **准确控制**：联动时合成速度按 N 维向量范数标定，不能超标。
 
-明确**不做**：高维 TCP 连续姿态插补（五轴/六维）。6-RSS 维持现有 `rss6`
-运动学单独跑（全局 `RSS6_POSE` 姿态），不纳入这套多轴联动系统。这是"最小改动"约束。
+明确**不做**：高维 TCP 连续姿态插补（五轴/六维通用框架）。6-RSS 的 A/B/C 姿态联动
+采用 `rss6` 专用的虚拟姿态轴 + trapq 采样方案实现（见第 4 节），不是通用 N 维规划的一部分。
+这是"最小改动"约束：通用逻辑轴走 `extra_axes`（零 C 改动），6-RSS 姿态联动只改 `rss6` 专用 C 文件。
 
 ---
 
@@ -95,9 +96,27 @@ manual_stepper 的 trapq 调用。这些维持现状即可获得新规划行为�
 
 ## 4. 六轴 6-RSS 的处置（最小改动）
 
-- 6-RSS 维持现有 `rss6` 运动学单独跑（frame 位姿由 `RSS6_POSE` 全局设置）。
-- 不纳入多轴联动系统；姿态连续插补暂不做。
-- 若将来需要，再评估是否给 6-RSS 单独开一条 6 维规划通路（不在本期范围）。
+用户进一步明确：`G1` 里的 `A/B/C` 对 6-RSS 是**动平台姿态角**（A=roll，B=pitch，C=yaw），
+必须走 IK，不是一轴一电机的普通逻辑轴。目标是用最小改动支持 `G1 XYA` / `G1 ABC`。
+
+**实现的专用方案（与通用多轴框架分离）**：
+
+1. `[rss6] pose_axes: A B C` 时，`rss6.py` 把 A/B/C 注册为**无物理电机的虚拟 G-code 轴**，
+   每轴有自己的 trapq，借用 toolhead 主 move 的时间基准（`accel_t/cruise_t/decel_t`）。
+2. `kin_rss6.c` 在每个 step 时刻 `t = m->print_time + move_time`，从三个姿态 trapq
+   采样 `roll/pitch/yaw`，代入现有 IK 算出 6 个电机角。**采样必须同时搜索 `moves` 和
+   `history`**，因为 `motion_queuing.py` 会把已处理 move 移到 history。
+3. 采样以绝对时间匹配，`rss6_pose_sample()` 带 fallback；未配置 `pose_axes` 时
+   回退到原全局 `RSS6_POSE` 行为，旧配置/旧 G-code 完全兼容。
+4. 改动只涉及 `rss6.py`、`kin_rss6.c`、`chelper/__init__.py` 的 CFFI 声明，**不改通用
+   trapq/coord/itersolve**，也不改 `toolhead.py` 的多轴范数逻辑。
+
+**验证**：`tools/rss6_pose_traj_demo.py`（10 项全过）验证 `G1 X10 Y20 A5` 姿态连续、
+IK 可达、电机角连续、IK→FK 闭合；`tools/check_c_syntax.py` 用 pycparser 校验修改后的
+`kin_rss6.c` 语法通过。真实 gcc 编译与实机低速验证仍待树莓派完成。
+
+**已知边界**：`G92/M114` 对虚拟姿态轴的语义尚未扩展；姿态轴与 XYZ 的量纲折算目前靠
+`pose_axis_max_rate` 限幅兜底；"最多三轴联动"仍是应用约定，core 不强制。
 
 ## 5. 分阶段路线
 
@@ -128,3 +147,7 @@ P0 完成（RFC 方向修正 + 写死点清单 + 2 套单测共 38 项全过）�
 - `docs/ND_3D_HARDCODE_INVENTORY.md`（三维写死点清单，含被放弃的 C 层清单，供参考）
 - `tools/nd_vector_math.py` + `tools/test_nd_vector_math.py`（N 维数学参考 + 26 项单测）
 - `tools/extra_axes_nd_equivalence.py`（12 项：证明 extra_axes + N 维 move_d 等价联动，无需改 C）
+- `docs/RSS6_KINEMATICS.md` 第 9 节（6-RSS 姿态联动 `G1 XYA` / `G1 ABC` 使用说明）
+- `tools/rss6_pose_traj_demo.py`（10 项：姿态联动轨迹 IK/FK 闭合验证）
+- `tools/check_c_syntax.py`（pycparser 校验 `kin_rss6.c` 语法）
+- `config/example-rss6.cfg`（`pose_axes: A B C` 配置示例）

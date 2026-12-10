@@ -16,6 +16,62 @@ from . import rss_math
 LEG_NAMES = 'abcdef'
 
 
+class RSS6PoseAxis:
+    """A virtual (motor-less) G-code axis carrying one attitude component.
+
+    It participates in toolhead lookahead like a manual_stepper's GCODE_AXIS,
+    but its trapq is not consumed by any physical stepper -- instead the six
+    rss6 itersolvers sample it to obtain the per-step attitude.  G1 "A/B/C"
+    values therefore interpolate along the same trapezoid as XYZ and feed IK.
+    """
+    def __init__(self, toolhead, motion_queuing, axis_id, init_pos, max_rate):
+        self.axis_id = axis_id
+        self.commanded_pos = init_pos
+        self.max_rate = max_rate  # max |deg/s| (0 = unlimited)
+        self.trapq = motion_queuing.allocate_trapq()
+        self.trapq_append = motion_queuing.lookup_trapq_append()
+        toolhead.add_extra_axis(self, init_pos)
+
+    def get_axis_gcode_id(self):
+        return self.axis_id
+
+    def get_name(self):
+        return 'rss6_pose_' + self.axis_id.lower()
+
+    def process_move(self, print_time, move, ea_index):
+        axis_r = move.axes_r[ea_index]
+        start_pos = move.start_pos[ea_index]
+        accel = move.accel * axis_r
+        start_v = move.start_v * axis_r
+        cruise_v = move.cruise_v * axis_r
+        self.trapq_append(self.trapq, print_time,
+                          move.accel_t, move.cruise_t, move.decel_t,
+                          start_pos, 0., 0., 1., 0., 0.,
+                          start_v, cruise_v, accel)
+        self.commanded_pos = move.end_pos[ea_index]
+
+    def calc_junction(self, prev_move, move, ea_index):
+        # Attitude axes: allow a configurable corner velocity; keep it simple
+        # (same approach as manual_stepper's GCODE_AXIS path).
+        diff_r = move.axes_r[ea_index] - prev_move.axes_r[ea_index]
+        if diff_r:
+            return (10. / abs(diff_r)) ** 2
+        return move.max_cruise_v2
+
+    def check_move(self, move, ea_index):
+        # Workspace/reachability is checked by the rss6 IK on the resulting
+        # pose.  The optional max_rate (deg/s) is applied here by converting
+        # the axis speed limit into the main move's speed limit, the same way
+        # manual_stepper's GCODE_AXIS does.  0 disables the limit.
+        if not self.max_rate:
+            return
+        axis_d = move.axes_d[ea_index]
+        if not axis_d:
+            return
+        axis_ratio = move.move_d / abs(axis_d)
+        move.limit_speed(self.max_rate * axis_ratio, float('inf'))
+
+
 def _parse_angles(value, default, config):
     if value is None:
         return tuple(default)
@@ -90,6 +146,37 @@ class RSS6Kinematics:
             s.set_trapq(toolhead.get_trapq())
             self.steppers.append(s)
             self.sks.append(s.get_stepper_kinematics())
+        # Optional virtual attitude axes (A/B/C -> roll/pitch/yaw).  When
+        # enabled, G1 A/B/C values are interpolated by the toolhead into these
+        # axes' trapqs; the six itersolvers sample them per step (see C code).
+        # Default is disabled so existing RSS6_POSE setups are unaffected.
+        self.pose_axes = {}   # 'A'/'B'/'C' -> RSS6PoseAxis
+        pose_axis_ids = gcfg.get('pose_axes', '').split()
+        if pose_axis_ids:
+            valid = {'A': 0, 'B': 1, 'C': 2}
+            init_pose = {'A': self.roll, 'B': self.pitch, 'C': self.yaw}
+            max_rate = gcfg.getfloat('pose_axis_max_rate', 0., minval=0.)
+            motion_queuing = self.printer.load_object(config, 'motion_queuing')
+            tq_by_idx = [None, None, None]
+            for aid in pose_axis_ids:
+                aid = aid.upper()
+                if aid not in valid:
+                    raise config.error(
+                        "rss6: pose_axes contains invalid axis '%s' "
+                        "(use A/B/C)" % aid)
+                if aid in self.pose_axes:
+                    raise config.error("rss6: duplicate pose axis '%s'" % aid)
+                pa = RSS6PoseAxis(toolhead, motion_queuing, aid,
+                                  init_pose[aid], max_rate)
+                self.pose_axes[aid] = pa
+                tq_by_idx[valid[aid]] = pa.trapq
+            if tq_by_idx[0] or tq_by_idx[1] or tq_by_idx[2]:
+                for sk in self.sks:
+                    self.ffi_lib.rss6_stepper_set_pose_trapqs(
+                        sk, tq_by_idx[0], tq_by_idx[1], tq_by_idx[2])
+            logging.info("rss6: pose axes enabled: %s",
+                         ", ".join(sorted(self.pose_axes)))
+
         self._apply_pose(self.roll, self.pitch, self.yaw)
         self.set_position(self.home_position, "")
 

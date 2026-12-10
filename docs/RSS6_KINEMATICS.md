@@ -140,9 +140,39 @@ python3 rss6_selftest.py
 4. `G28` 是虚拟回零：把平台手动放到 `home_x/home_y/home_z` 后执行，只声明坐标不产生运动。
 5. 姿态改动（`RSS6_POSE`）会重新分配各电机的命令角；建议在静止、低速状态下进行。
 
-## 9. 已知限制
+## 9. 姿态联动（G1 XYA / G1 ABC）
 
-- 只支持 3 平移 + 3 姿态中的姿态作为全局状态；没有真正的六轴联动插补（Klipper `coord` 只有三分量）。
+**2026-12-11 新增**：姿态可作为虚拟 G-code 轴参与 G1 轨迹联动，姿态随路径连续变化并走 IK。
+
+配置（默认关闭，不影响现有 `RSS6_POSE` 用法）：
+
+```ini
+[rss6]
+kinematics: rss6
+pose_axes: A B C            # 需要哪些姿态轴；A=roll B=pitch C=yaw，可只选部分
+pose_axis_max_rate: 0       # 姿态轴最大角速度(度/s)，0=不限
+```
+
+启用后：
+- `G1 X10 Y20 A5` — XYZ 平移的同时 roll 从当前值插值到 5°；
+- `G1 A5 B3 C-2` — 原地调姿态，三轴联动；
+- 一次最多三轴联动是应用约定，任意组合（XYA/XZB/ABC…）都支持。
+
+实现原理（改动仅限 3 个文件，不碰通用内核）：
+1. `rss6.py` 的 `RSS6PoseAxis` 是无物理电机的虚拟轴，注册为 `GCODE_AXIS`；G1 的 ABC 由
+   toolhead 按与 XYZ 相同的时间基准写进各自的 trapq。
+2. `kin_rss6.c` 的 `calc_position()` 在每个 step 时刻 `m->print_time + move_time` 从这些 trapq
+   采样 roll/pitch/yaw（新增 `rss6_pose_sample()`，同时查 `moves` 和 `history`），代替全局姿态代入 IK。
+3. 未配置 `pose_axes` 时 trapq 指针为 NULL，`calc_position` 回退到全局 `RSS6_POSE`，行为不变。
+
+**注意**：姿态轴是度、XYZ 是 mm，N 维合成速度的准确标定依赖折算系数（虚拟半径），本期未做，
+姿态轴速度用 `pose_axis_max_rate` 单独限幅兜底。首次实机务必低速验证。
+
+验证：`tools/rss6_pose_traj_demo.py`（10 项：姿态连续、每点可达、杆长闭合、姿态确实影响电机角）。
+
+## 10. 已知限制
+
+- 姿态联动的 N 维合成速度未做量纲折算；姿态轴靠 `pose_axis_max_rate`/拐角限幅，非严格 TCP 速度。
 - `asin` 分支固定，跨越奇异位形时可能出现角度跳变；`check_move()` 会拒绝不可达终点。
 - 未接平台端限位开关，`home()` 是虚拟回零。
-- C 文件尚未在本机 gcc 编译（Windows 无 gcc，树莓派当时离线）；已通过 pycparser 语法校验和与 Python 实现的一致性比对，首次在树莓派启动时请关注编译日志。
+- C 文件尚未在本机 gcc 编译（Windows 无 gcc）；已通过 pycparser 语法校验（含新增函数）和与 Python 实现的一致性比对。首次在树莓派启动时请关注编译日志，尤其是 `rss6_stepper_set_pose_trapqs` 的符号解析。

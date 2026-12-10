@@ -153,6 +153,9 @@ defs_kin_rss6 = """
         double plat_radius, double plat_height);
     void rss6_stepper_set_pose(struct stepper_kinematics *sk
         , double roll, double pitch, double yaw);
+    void rss6_stepper_set_pose_trapqs(struct stepper_kinematics *sk
+        , struct trapq *tq_roll, struct trapq *tq_pitch
+        , struct trapq *tq_yaw);
 """
 
 defs_kin_extruder = """
