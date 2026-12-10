@@ -20,7 +20,7 @@ SOURCE_FILES = [
     'pyhelper.c', 'serialqueue.c', 'stepcompress.c', 'steppersync.c',
     'itersolve.c', 'trapq.c', 'pollreactor.c', 'msgblock.c', 'trdispatch.c',
     'kin_cartesian.c', 'kin_delta.c', 'kin_deltesian.c', 'kin_polar.c',
-    'kin_rotary_delta.c', 'kin_winch.c',
+    'kin_rotary_delta.c', 'kin_winch.c', 'kin_rss6.c',
     'kin_extruder.c', 'kin_shaper.c', 'kin_idex.c',
 ]
 DEST_LIB = "c_helper.so"
@@ -145,6 +145,16 @@ defs_kin_winch = """
         , double anchor_y, double anchor_z);
 """
 
+defs_kin_rss6 = """
+    struct stepper_kinematics *rss6_stepper_alloc(
+        int leg, int ik_mode, double Ax, double Ay, double Az,
+        double base_angle, double rx, double hz, double fy,
+        double arm_len, double rod_len,
+        double plat_radius, double plat_height);
+    void rss6_stepper_set_pose(struct stepper_kinematics *sk
+        , double roll, double pitch, double yaw);
+"""
+
 defs_kin_extruder = """
     struct stepper_kinematics *extruder_stepper_alloc(void);
     void extruder_stepper_free(struct stepper_kinematics *sk);
@@ -228,7 +238,7 @@ defs_all = [
     defs_steppersync, defs_itersolve, defs_trapq, defs_trdispatch,
     defs_kin_cartesian, defs_kin_delta,
     defs_kin_deltesian, defs_kin_polar, defs_kin_rotary_delta, defs_kin_winch,
-    defs_kin_extruder, defs_kin_shaper, defs_kin_idex,
+    defs_kin_rss6, defs_kin_extruder, defs_kin_shaper, defs_kin_idex,
 ]
 
 # Update filenames to an absolute path
