@@ -9,6 +9,7 @@
 | `klippy/kinematics/rss_math.py` | 纯 Python 逆解/正解，无外部依赖 |
 | `klippy/kinematics/rss6.py` | Klipper 运动学类：配置解析、六个 stepper、RSS6_POSE/STATUS/CALC、可达性检查 |
 | `klippy/kinematics/rss6_selftest.py` | 独立自检脚本（不需要 Klipper 运行时） |
+| `klippy/kinematics/rss6_crosscheck.py` | C 层公式逐行转写与 Python 参考的一致性校验 |
 | `klippy/chelper/kin_rss6.c` | C 层 itersolve 回调，每步由 C 计算摆臂电机角（弧度） |
 | `klippy/chelper/__init__.py` | 加入 `kin_rss6.c` 源文件与 `defs_kin_rss6` CFFI 声明 |
 | `config/example-rss6.cfg` | M8P V2.0 六电机配置示例（引脚取自 Marlin 的 V2.0 引脚表） |
@@ -94,6 +95,24 @@ python3 rss6_selftest.py
 - FK 求解器会尝试多个初始种子并选残差最小的解，避免从不可达种子掉进错误分支。
 
 该页面的 JS 数学与 Python 实现逐值比对过：5 个位姿 × 6 个电机角在 10 位小数上一致；杆长闭合残差 `5.68e-14 mm`，IK→FK→IK 误差 0 mm。FK 从 3 个不同种子（含不可达种子）均能收敛到位姿，误差 < 1e-8 mm。6-DOF FK6 见上节数据。HUD 内置 C# 参考值校验（z=300 → 1.328°、z=250 → 19.635°）。
+
+## 5b. Klipper 实现正确性核对
+
+模拟器准不代表 Klipper 里一定准（两套独立实现）。逐项核对结果：
+
+| 检查项 | 结果 |
+| --- | --- |
+| C `calc_position()` 逐行转写 vs Python `motor_angles()` | 6 位姿 × 6 腿最大差 `2.8e-16 rad` |
+| C `rss6_rotate()` vs `Rz·Ry·Rx` 矩阵链 | 100 组随机姿态最大差 `2.8e-14` |
+| `rotation_distance=2π` → 1 位置单位 = 1 弧度 | 步进换算正确（`0.02317 rad → 11.8 步`） |
+| `chelper/__init__.py` CFFI 声明 vs C 函数签名 | 参数个数/顺序一致 |
+| Python 模块 `py_compile` | 通过 |
+| `set_position` / `clear_homing_state` / `get_status` 约定 | 与 `delta.py` 写法一致 |
+| **C 文件真实 gcc 编译** | **尚未做**（开发机无 gcc，WSL 被安全策略拦截） |
+
+`rss6_crosscheck.py` 把 C 文件的算术逐行转写成 Python 再与参考解比对，可在任意有 Python 的机器上复跑。它验证的是"**C 按所写内容编译后行为正确**"，不能替代真实编译。
+
+**结论**：数学与 Klipper 集成约定层面均已核对通过。唯一未覆盖的是 C 文件的真实编译——首次在树莓派启动、触发 `c_helper.so` 重编时，仍需确认编译日志无报错。实机方向/零位/摆臂初相等物理标定问题不在数学验证范围内。
 
 ## 6. 部署到树莓派
 
