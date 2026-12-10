@@ -65,16 +65,17 @@ def main():
     check("IK/FK round trip", worst < 1e-3,
           "max error %.3g mm" % worst)
 
-    print("\n=== Rod-length closure (faithful C# behaviour) ===")
-    err_center = rod_error(solver, solver.motor_angles(
-        0., 0., 0., 0., 0., 300.)[1], 0., 0., 0., 0., 0., 300.)
-    check("symmetric pose fully closed", err_center < 1e-6,
-          "%.3g mm" % err_center)
-    err_off = rod_error(solver, solver.motor_angles(
-        0., 0., 0., 150., 0., 300.)[1], 0., 0., 0., 150., 0., 300.)
-    check("off-center pose has known small residual (<30mm)",
-          err_off < 30., "%.2f mm" % err_off)
-    print(" (residual on even legs is inherent to the C# fy offset term)")
+    print("\n=== Rod-length closure (even-leg fy bug fixed) ===")
+    for pose in [(0., 0., 0., 0., 0., 300.),
+                 (0., 0., 0., 0., 0., 250.),
+                 (0., 0., 0., 150., 0., 300.),
+                 (5., -4., 8., 0., 0., 300.),
+                 (10., 5., 20., 150., 0., 300.)]:
+        ok, angles = solver.motor_angles(*pose)
+        err = rod_error(solver, angles, *pose)
+        check("closure pose %s" % (pose[3:],), ok and err < 1e-6,
+              "%.3g mm" % err)
+    print(" (even legs now use signed fyy, matching the A-point offset)")
 
     print("\n%d failure(s)" % len(FAILURES))
     if FAILURES:

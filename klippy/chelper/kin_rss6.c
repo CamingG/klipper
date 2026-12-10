@@ -90,12 +90,14 @@ rss6_stepper_calc_position(struct stepper_kinematics *sk, struct move *m,
     double Lab = rs->arm_len, Lbc = rs->rod_len;
     double ac2 = nx * nx + ny * ny + nz * nz;
 
-    // Faithful port of RSSCaculate.cs lines 222-235.  NOTE: the C# uses
-    // Atan(b/a), NOT Atan2(b,a) - a 180-degree difference when a<0.
+    // Port of RSSCaculate.cs lines 222-235, with the even-leg fy bug fixed:
+    // the compensation term uses the same signed offset (fyy) as the A point.
+    // The C# used a fixed +fy, leaving a 2fy*(nx*sin s0 - ny*cos s0) closure
+    // residual on legs 0/2/4 at off-center poses.  Atan(b/a) is intentional.
     double w = (Lbc * Lbc - Lab * Lab - ac2) / 2.0;
     w += rs->Ax * nx + rs->Ay * ny + rs->Az * nz;
-    w += (-rs->rx * nx * cs + rs->fy * nx * ss
-          - rs->rx * ny * ss - rs->fy * ny * cs
+    w += (-rs->rx * nx * cs + fyy * nx * ss
+          - rs->rx * ny * ss - fyy * ny * cs
           - rs->hz * nz);
     double a = -nz * Lab;
     double b = nx * cs * Lab + ny * ss * Lab;

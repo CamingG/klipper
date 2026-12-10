@@ -172,11 +172,15 @@ class RSS6Solver:
             nx, ny, nz = ac
             s0i = g['platform_angles'][i] * DEG
 
-            # Faithful C# w formula (RSSCaculate.cs lines 222-228)
+            # C# w formula (RSSCaculate.cs lines 222-228) with the even-leg
+            # fy bug fixed: the compensation term must use the same signed
+            # offset (fyy) as the A point.  The C# used a fixed +fy, which
+            # left a 2fy*(nx*sin s0 - ny*cos s0) closure residual on legs
+            # 0/2/4 at off-center poses.  Using fyy cancels it identically.
             w = (Lbc * Lbc - Lab * Lab - _dot(ac, ac)) / 2.0
             w += _dot(self.A[i], ac)
-            w += (-rx * nx * math.cos(s0i) + fy * nx * math.sin(s0i)
-                  - rx * ny * math.sin(s0i) - fy * ny * math.cos(s0i)
+            w += (-rx * nx * math.cos(s0i) + fyy * nx * math.sin(s0i)
+                  - rx * ny * math.sin(s0i) - fyy * ny * math.cos(s0i)
                   - hz * nz)
             a = -nz * Lab
             b = nx * math.cos(s0i) * Lab + ny * math.sin(s0i) * Lab
