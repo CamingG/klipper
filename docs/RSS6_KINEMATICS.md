@@ -12,6 +12,7 @@
 | `klippy/chelper/kin_rss6.c` | C 层 itersolve 回调，每步由 C 计算摆臂电机角（弧度） |
 | `klippy/chelper/__init__.py` | 加入 `kin_rss6.c` 源文件与 `defs_kin_rss6` CFFI 声明 |
 | `config/example-rss6.cfg` | M8P V2.0 六电机配置示例（引脚取自 Marlin 的 V2.0 引脚表） |
+| `tools/rss6_simulator.html` | 离线自包含可视化模拟器：可调参数、IK/FK 双向、杆长闭合实时显示 |
 
 ## 2. 坐标系约定
 
@@ -61,6 +62,19 @@ python3 rss6_selftest.py
 ```
 
 检查：可达性区间、IK→FK 闭环、六腿杆长闭合。C 层与 Python 层公式做过 300 组随机姿态比对，最大差异 < 4e-15 rad。
+
+### 可视化验证：`tools/rss6_simulator.html`
+
+浏览器直接打开，无需联网/依赖：
+
+- **IK 模式**：拖动 roll/pitch/yaw/px/py/pz，实时看六个电机角与机构姿态。
+- **FK 模式**：直接拖动六个电机角，数值反解出平台位置。
+- **几何参数**：`rx/hz/fy/Lab/Lbc/Rx/Hz/p0[0..5]/s0[0..5]` 全部可改，改完 HUD 里的参考值校验会提示是否仍适用。
+- **HUD**：每腿电机角 + 杆长误差；绿色 `● 闭合` 表示六腿都闭合。
+- **预设**：中心 z=300、中心 z=250、偏心 x=150、带姿态偏心、回零位，另有动画演示。
+- 鼠标拖拽旋转视角、滚轮缩放、右键平移。
+
+该页面的 JS 数学与 Python 实现逐值比对过：5 个位姿 × 6 个电机角在 10 位小数上一致；杆长闭合残差 `5.68e-14 mm`，IK→FK→IK 误差 0 mm。HUD 内置 C# 参考值校验（z=300 → 1.328°、z=250 → 19.635°）。
 
 ## 6. 部署到树莓派
 

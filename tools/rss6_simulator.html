@@ -1,0 +1,524 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>6-RSS 运动学模拟器</title>
+<style>
+  :root{
+    --bg:#0d1117; --panel:#161b22; --panel2:#1c2230; --line:#30363d;
+    --fg:#e6edf3; --muted:#8b949e; --accent:#58a6ff; --ok:#3fb950;
+    --warn:#d29922; --bad:#f85149;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--fg);
+       font:13px/1.5 -apple-system,"Segoe UI",Roboto,"Microsoft YaHei",sans-serif}
+  .app{display:grid;grid-template-columns:340px 1fr;height:100vh;min-height:640px}
+  .panel{background:var(--panel);border-right:1px solid var(--line);
+         overflow-y:auto;padding:14px 16px}
+  .stage{position:relative;overflow:hidden;background:
+         radial-gradient(ellipse at 50% 35%,#182031 0%,var(--bg) 70%)}
+  h1{font-size:16px;margin:0 0 4px;font-weight:600}
+  h2{font-size:12px;margin:18px 0 8px;color:var(--accent);
+     text-transform:uppercase;letter-spacing:.08em;font-weight:600}
+  .sub{color:var(--muted);font-size:11px;margin-bottom:14px}
+  .row{display:flex;align-items:center;gap:8px;margin:5px 0}
+  .row label{flex:0 0 84px;color:var(--muted);font-size:11px}
+  .row input[type=range]{flex:1;min-width:0;accent-color:var(--accent)}
+  .row input[type=number],.row input[type=text]{width:70px;background:var(--panel2);
+    border:1px solid var(--line);color:var(--fg);border-radius:4px;padding:3px 5px;font-size:11px}
+  .val{width:52px;text-align:right;font-family:ui-monospace,Consolas,monospace;
+       color:var(--fg);font-size:11px}
+  .seg{display:flex;border:1px solid var(--line);border-radius:6px;overflow:hidden;margin-bottom:12px}
+  .seg button{flex:1;background:transparent;color:var(--muted);border:0;padding:7px;cursor:pointer;font-size:12px}
+  .seg button.on{background:var(--accent);color:#04121f;font-weight:600}
+  .presets{display:grid;grid-template-columns:1fr 1fr;gap:6px;margin:10px 0}
+  .presets button{background:var(--panel2);border:1px solid var(--line);color:var(--fg);
+    border-radius:5px;padding:6px;cursor:pointer;font-size:11px}
+  .presets button:hover{border-color:var(--accent);color:var(--accent)}
+  details{border-top:1px solid var(--line);padding-top:8px;margin-top:10px}
+  summary{cursor:pointer;color:var(--muted);font-size:11px;list-style:none}
+  summary::-webkit-details-marker{display:none}
+  summary:before{content:"▸ ";color:var(--accent)}
+  details[open] summary:before{content:"▾ "}
+  canvas{position:absolute;inset:0;width:100%;height:100%;cursor:grab}
+  canvas:active{cursor:grabbing}
+  .hud{position:absolute;left:14px;top:14px;background:rgba(13,17,23,.88);
+    border:1px solid var(--line);border-radius:8px;padding:12px 14px;
+    font-family:ui-monospace,Consolas,monospace;font-size:11px;min-width:250px;
+    backdrop-filter:blur(6px)}
+  .hud .big{font-size:13px;color:var(--accent);margin-bottom:6px}
+  .hud table{border-collapse:collapse;width:100%}
+  .hud td{padding:1px 4px}
+  .hud td:last-child{text-align:right}
+  .legend{position:absolute;right:14px;bottom:14px;background:rgba(13,17,23,.88);
+    border:1px solid var(--line);border-radius:8px;padding:9px 12px;font-size:10px;color:var(--muted)}
+  .legend i{display:inline-block;width:9px;height:9px;border-radius:2px;margin-right:5px;vertical-align:middle}
+  .tip{position:absolute;left:14px;bottom:14px;color:var(--muted);font-size:10px}
+  .chk{font-size:11px;padding:7px 9px;border-radius:5px;margin-top:8px;line-height:1.6}
+  .chk.ok{background:rgba(63,185,80,.1);border:1px solid rgba(63,185,80,.35);color:var(--ok)}
+  .chk.bad{background:rgba(248,81,73,.1);border:1px solid rgba(248,81,73,.35);color:var(--bad)}
+  .legname{font-weight:600}
+</style>
+</head>
+<body>
+<div class="app">
+  <aside class="panel">
+    <h1>6-RSS 运动学模拟器</h1>
+    <div class="sub">与 Klipper rss6 实现同源 · 已修复偶数腿 fy 符号</div>
+
+    <div class="seg">
+      <button id="mIK" class="on">位置 → 电机 (IK)</button>
+      <button id="mFK">电机 → 位置 (FK)</button>
+    </div>
+
+    <h2>预设位姿</h2>
+    <div class="presets">
+      <button data-preset="c300">中心 z=300</button>
+      <button data-preset="c250">中心 z=250</button>
+      <button data-preset="off">偏心 x=150</button>
+      <button data-preset="tilt">带姿态偏心</button>
+    </div>
+    <div class="presets">
+      <button id="anim">▶ 动画演示</button>
+      <button data-preset="home">回零位</button>
+    </div>
+
+    <div id="poseBox">
+      <h2>动平台位姿</h2>
+      <div id="poseInputs"></div>
+    </div>
+
+    <div id="motorBox" style="display:none">
+      <h2>电机角 (度)</h2>
+      <div id="motorInputs"></div>
+    </div>
+
+    <div id="check"></div>
+
+    <details>
+      <summary>几何参数（点击展开）</summary>
+      <div id="geoInputs"></div>
+      <div class="presets"><button id="resetGeo">恢复默认几何</button></div>
+    </details>
+  </aside>
+
+  <main class="stage">
+    <canvas id="cv"></canvas>
+    <div class="hud" id="hud"></div>
+    <div class="legend" id="legend"></div>
+    <div class="tip">拖拽旋转视角 · 滚轮缩放 · 右键拖拽平移</div>
+  </main>
+</div>
+
+<script>
+"use strict";
+const DEG=Math.PI/180, R2D=180/Math.PI;
+const LEG=["a","b","c","d","e","f"];
+const COL=["#58a6ff","#3fb950","#d29922","#bc8cff","#f778ba","#39c5cf"];
+
+const DEF_G={
+  rx:200,hz:20,fy:30,p0:[0,0,120,120,240,240],
+  Lab:200,Lbc:400,Rx:100,Hz:-20,s0:[0,0,120,120,240,240]
+};
+
+const state={
+  g:JSON.parse(JSON.stringify(DEF_G)),
+  mode:"ik",
+  pose:{roll:0,pitch:0,yaw:0,px:0,py:0,pz:300},
+  motors:[1.328,1.328,1.328,1.328,1.328,1.328],
+  fkPos:[0,0,300],
+  view:{az:0.65,el:0.42,scale:1.0,pan:[0,0]},
+  angles:[], pos:[0,0,300], ok:true, errs:[],
+  anim:null, animT:0
+};
+
+/* ---------- 3x3 math ---------- */
+function rz(d){const a=d*DEG,c=Math.cos(a),s=Math.sin(a);
+  return [[c,-s,0],[s,c,0],[0,0,1]];}
+function rym(d){const a=d*DEG,c=Math.cos(a),s=Math.sin(a);
+  return [[c,0,s],[0,1,0],[-s,0,c]];}
+function rxm(d){const a=d*DEG,c=Math.cos(a),s=Math.sin(a);
+  return [[1,0,0],[0,c,-s],[0,s,c]];}
+function mm(a,b){const o=[[0,0,0],[0,0,0],[0,0,0]];
+  for(let i=0;i<3;i++)for(let j=0;j<3;j++)
+    for(let k=0;k<3;k++)o[i][j]+=a[i][k]*b[k][j];
+  return o;}
+function mv(m,v){return [0,1,2].map(i=>m[i][0]*v[0]+m[i][1]*v[1]+m[i][2]*v[2]);}
+function sub(a,b){return [a[0]-b[0],a[1]-b[1],a[2]-b[2]];}
+function add(a,b){return [a[0]+b[0],a[1]+b[1],a[2]+b[2]];}
+function dot(a,b){return a[0]*b[0]+a[1]*b[1]+a[2]*b[2];}
+function len(a){return Math.sqrt(dot(a,a));}
+function clamp(v,lo,hi){return Math.max(lo,Math.min(hi,v));}
+function sgn(v){return v<0?-1:(v>0?1:0);}
+
+function makeSolver(g){
+  const A=[];
+  for(let i=0;i<6;i++){
+    const fyy=(i%2===0)?-g.fy:g.fy;
+    A.push(mv(rz(g.p0[i]),[g.rx,fyy,g.hz]));
+  }
+  return {g,A};
+}
+
+/* ---------- IK: faithful port with even-leg fyy fix ---------- */
+function ik(solver,roll,pitch,yaw,px,py,pz){
+  const g=solver.g;
+  const Sr=mm(mm(rz(yaw),rym(pitch)),rxm(roll));
+  const out=[0,0,0,0,0,0];
+  let ok=true;
+  for(let i=0;i<6;i++){
+    const fyy=(i%2===0)?-g.fy:g.fy;
+    const cl=mv(rz(g.s0[i]),[g.Rx,fyy,g.Hz]);
+    const Sc=mv(Sr,cl);
+    const c=[Sc[0]+px,Sc[1]+py,Sc[2]+pz];
+    const ac=sub(c,solver.A[i]);
+    const nx=ac[0],ny=ac[1],nz=ac[2],s0i=g.s0[i]*DEG;
+    let w=(g.Lbc*g.Lbc-g.Lab*g.Lab-dot(ac,ac))/2;
+    w+=dot(solver.A[i],ac);
+    w+=-g.rx*nx*Math.cos(s0i)+fyy*nx*Math.sin(s0i)
+       -g.rx*ny*Math.sin(s0i)-fyy*ny*Math.cos(s0i)-g.hz*nz;
+    const a=-nz*g.Lab;
+    const b=nx*Math.cos(s0i)*g.Lab+ny*Math.sin(s0i)*g.Lab;
+    const ab2=Math.hypot(a,b);
+    if(ab2<1e-9){ok=false;continue;}
+    w/=ab2;
+    if(w<-1||w>1)ok=false;
+    const seta2=(a===0)?sgn(b)*Math.PI/2:Math.atan(b/a);
+    out[i]=Math.asin(clamp(w,-1,1))-seta2;  // radians
+  }
+  return {ok,angles:out};
+}
+
+/* ---------- FK: damped Gauss-Newton on the same IK ---------- */
+function solve3(H,b){
+  const m=[[H[0][0],H[0][1],H[0][2],b[0]],
+           [H[1][0],H[1][1],H[1][2],b[1]],
+           [H[2][0],H[2][1],H[2][2],b[2]]];
+  for(let col=0;col<3;col++){
+    let piv=col;
+    for(let r=col+1;r<3;r++)if(Math.abs(m[r][col])>Math.abs(m[piv][col]))piv=r;
+    if(Math.abs(m[piv][col])<1e-12)return null;
+    [m[col],m[piv]]=[m[piv],m[col]];
+    for(let r=col+1;r<3;r++){
+      const f=m[r][col]/m[col][col];
+      for(let k=col;k<4;k++)m[r][k]-=f*m[col][k];
+    }
+  }
+  const o=[0,0,0];
+  for(let r=2;r>=0;r--)
+    o[r]=(m[r][3]-m[r][1]*o[1]-m[r][2]*o[2])/m[r][0];
+  return o;
+}
+function fk(solver,target,roll,pitch,yaw,initial){
+  let p=initial?initial.slice():[0,0,300];
+  const h=0.05;
+  for(let it=0;it<24;it++){
+    const cur=ik(solver,roll,pitch,yaw,p[0],p[1],p[2]).angles;
+    const resid=[0,1,2,3,4,5].map(i=>cur[i]-target[i]);
+    if(Math.max(...resid.map(Math.abs))<1e-9)break;
+    const cols=[];
+    for(let k=0;k<3;k++){
+      const pp=p.slice();pp[k]+=h;
+      const nx=ik(solver,roll,pitch,yaw,pp[0],pp[1],pp[2]).angles;
+      cols.push([0,1,2,3,4,5].map(i=>(nx[i]-cur[i])/h));
+    }
+    const H=[[0,0,0],[0,0,0],[0,0,0]],gv=[0,0,0];
+    for(let i=0;i<6;i++)for(let u=0;u<3;u++){
+      gv[u]+=cols[u][i]*resid[i];
+      for(let v=0;v<3;v++)H[u][v]+=cols[u][i]*cols[v][i];
+    }
+    const dp=solve3(H,gv);
+    if(!dp)break;
+    for(let k=0;k<3;k++)p[k]-=clamp(dp[k],-25,25);
+  }
+  return p;
+}
+
+/* ---------- geometry points ---------- */
+function cPoint(solver,leg,roll,pitch,yaw,px,py,pz){
+  const g=solver.g;
+  const fyy=(leg%2===0)?-g.fy:g.fy;
+  const cl=mv(rz(g.s0[leg]),[g.Rx,fyy,g.Hz]);
+  const Sr=mm(mm(rz(yaw),rym(pitch)),rxm(roll));
+  const Sc=mv(Sr,cl);
+  return [Sc[0]+px,Sc[1]+py,Sc[2]+pz];
+}
+function bPoint(solver,omegaRad,leg){
+  const g=solver.g;
+  const v=[g.Lab*Math.cos(omegaRad),0,-g.Lab*Math.sin(omegaRad)];
+  return add(solver.A[leg],mv(rz(g.s0[leg]),v));
+}
+
+/* ---------- sync motor sliders with IK result ---------- */
+function syncMotorDisplay(){
+  if(state.mode!=="ik")return;
+  for(let i=0;i<6;i++) state.motors[i]=state.angles[i]*R2D;
+  motorRefreshers.forEach(f=>f());
+}
+
+/* ---------- recompute ---------- */
+function recompute(){
+  const s=makeSolver(state.g);
+  const P=state.pose;
+  if(state.mode==="ik"){
+    const r=ik(s,P.roll,P.pitch,P.yaw,P.px,P.py,P.pz);
+    state.angles=r.angles; state.ok=r.ok;
+    state.pos=[P.px,P.py,P.pz];
+  }else{
+    const target=state.motors.map(d=>d*DEG);
+    state.fkPos=fk(s,target,P.roll,P.pitch,P.yaw,state.fkPos);
+    state.pos=state.fkPos.slice();
+    state.angles=target;
+    const chk=ik(s,P.roll,P.pitch,P.yaw,state.pos[0],state.pos[1],state.pos[2]);
+    state.ok=chk.ok;
+  }
+  state.errs=[];
+  for(let i=0;i<6;i++){
+    const B=bPoint(s,state.angles[i],i);
+    const C=cPoint(s,i,P.roll,P.pitch,P.yaw,state.pos[0],state.pos[1],state.pos[2]);
+    state.errs.push(len(sub(C,B))-state.g.Lbc);
+  }
+  syncMotorDisplay();
+  drawHUD();
+  draw();
+}
+
+/* ---------- UI build ---------- */
+function slider(parent,key,label,min,max,step,isGeo,idx){
+  const row=document.createElement("div");row.className="row";
+  const lb=document.createElement("label");lb.textContent=label;
+  const rg=document.createElement("input");rg.type="range";
+  rg.min=min;rg.max=max;rg.step=step;
+  const vv=document.createElement("span");vv.className="val";
+  row.append(lb,rg,vv);parent.appendChild(row);
+  const get=()=>isGeo?(idx===null?state.g[key]:state.g[key][idx])
+                      :(idx===null?state.pose[key]:state.motors[idx]);
+  const set=v=>{if(isGeo){if(idx===null)state.g[key]=v;else state.g[key][idx]=v;}
+                else{if(idx===null)state.pose[key]=v;else state.motors[idx]=v;}};
+  const refresh=()=>{rg.value=get();vv.textContent=(+get()).toFixed(2);};
+  rg.addEventListener("input",()=>{set(+rg.value);vv.textContent=(+rg.value).toFixed(2);
+    if(state.anim)stopAnim();recompute();});
+  refresh();
+  return refresh;
+}
+let refreshers=[], motorRefreshers=[];
+function buildUI(){
+  const pb=document.getElementById("poseInputs");pb.innerHTML="";refreshers=[];
+  [["roll","Roll (°)",-30,30,.5],["pitch","Pitch (°)",-30,30,.5],
+   ["yaw","Yaw (°)",-30,30,.5],["px","X (mm)",-200,200,1],
+   ["py","Y (mm)",-200,200,1],["pz","Z (mm)",150,400,1]]
+   .forEach(([k,l,a,b,st])=>refreshers.push(slider(pb,k,l,a,b,st,false,null)));
+
+  const mb=document.getElementById("motorInputs");mb.innerHTML="";motorRefreshers=[];
+  for(let i=0;i<6;i++){
+    const rr=slider(mb,i,"电机 "+LEG[i],-90,90,.1,false,i);
+    refreshers.push(rr);motorRefreshers.push(rr);
+  }
+
+  const ge=document.getElementById("geoInputs");ge.innerHTML="";
+  [["rx","静平台半径",50,400,1,null],["hz","静平台轴高",-50,100,1,null],
+   ["fy","偏置 fy",-80,80,1,null],["Lab","摆臂长",50,400,1,null],
+   ["Lbc","连杆长",100,600,1,null],["Rx","动平台半径",30,250,1,null],
+   ["Hz","动平台轴高",-80,80,1,null]]
+   .forEach(([k,l,a,b,st])=>refreshers.push(slider(ge,k,l,a,b,st,true,null)));
+  for(let i=0;i<6;i++){
+    refreshers.push(slider(ge,"p0","p0 "+LEG[i],0,360,1,true,i));
+    refreshers.push(slider(ge,"s0","s0 "+LEG[i],0,360,1,true,i));
+  }
+}
+function refreshAll(){refreshers.forEach(f=>f());}
+
+/* ---------- presets ---------- */
+const PRESETS={
+  c300:{roll:0,pitch:0,yaw:0,px:0,py:0,pz:300},
+  c250:{roll:0,pitch:0,yaw:0,px:0,py:0,pz:250},
+  off:{roll:0,pitch:0,yaw:0,px:150,py:0,pz:300},
+  tilt:{roll:10,pitch:5,yaw:20,px:150,py:0,pz:300},
+  home:{roll:0,pitch:0,yaw:0,px:0,py:0,pz:300}
+};
+function applyPreset(name){
+  stopAnim();
+  Object.assign(state.pose,PRESETS[name]);
+  if(state.mode==="fk"){
+    const s=makeSolver(state.g),p=PRESETS[name];
+    const r=ik(s,p.roll,p.pitch,p.yaw,p.px,p.py,p.pz);
+    state.motors=r.angles.map(a=>a*R2D);
+    state.fkPos=[p.px,p.py,p.pz];
+  }
+  refreshAll();recompute();
+}
+function stopAnim(){if(state.anim){cancelAnimationFrame(state.anim);state.anim=null;
+  document.getElementById("anim").textContent="▶ 动画演示";}}
+function startAnim(){
+  if(state.anim){stopAnim();return;}
+  document.getElementById("anim").textContent="■ 停止";
+  const t0=performance.now();
+  const step=(t)=>{
+    state.animT=(t-t0)/1000;
+    const ph=state.animT*0.8;
+    state.pose.pz=300+50*Math.sin(ph);
+    state.pose.px=120*Math.sin(ph*0.7);
+    state.pose.py=60*Math.cos(ph*0.5);
+    if(state.mode==="fk"){
+      const s=makeSolver(state.g),p=state.pose;
+      state.motors=ik(s,p.roll,p.pitch,p.yaw,p.px,p.py,p.pz).angles.map(a=>a*R2D);
+    }
+    refreshAll();recompute();
+    state.anim=requestAnimationFrame(step);
+  };
+  state.anim=requestAnimationFrame(step);
+}
+
+/* ---------- HUD ---------- */
+function drawHUD(){
+  const h=document.getElementById("hud");
+  const maxErr=Math.max(...state.errs.map(Math.abs));
+  const good=state.ok&&maxErr<1e-3;
+  let rows="";
+  for(let i=0;i<6;i++){
+    const e=state.errs[i];
+    const col=Math.abs(e)<1e-3?"var(--ok)":(Math.abs(e)<5?"var(--warn)":"var(--bad)");
+    rows+=`<tr><td class="legname" style="color:${COL[i]}">${LEG[i]}</td>`+
+      `<td>${(state.angles[i]*R2D).toFixed(3)}°</td>`+
+      `<td style="color:${col}">${e>=0?"+":""}${e.toFixed(3)}</td></tr>`;
+  }
+  h.innerHTML=`<div class="big">${state.mode==="ik"?"IK 解算结果":"FK 解算结果"} `+
+    `<span style="color:${good?"var(--ok)":"var(--bad)"}">`+
+    `${good?"● 闭合":"● 异常"}</span></div>`+
+    `位置 X ${state.pos[0].toFixed(2)}  Y ${state.pos[1].toFixed(2)}  Z ${state.pos[2].toFixed(2)} mm<br>`+
+    `<table><tr><td>腿</td><td>电机角</td><td>杆长误差</td></tr>${rows}</table>`;
+
+  const chk=document.getElementById("check");
+  const c=PRESETS.c300,c2=PRESETS.c250;
+  const s=makeSolver(state.g);
+  const a300=ik(s,c.roll,c.pitch,c.yaw,c.px,c.py,c.pz).angles[0]*R2D;
+  const a250=ik(s,c2.roll,c2.pitch,c2.yaw,c2.px,c2.py,c2.pz).angles[0]*R2D;
+  const pass=Math.abs(a300-1.328)<.01&&Math.abs(a250-19.635)<.01;
+  chk.className="chk "+(pass?"ok":"bad");
+  chk.innerHTML=`<b>参考值校验（C# 原版）</b><br>`+
+    `中心 z=300 → ${a300.toFixed(3)}° (期望 1.328°)<br>`+
+    `中心 z=250 → ${a250.toFixed(3)}° (期望 19.635°)<br>`+
+    (pass?"✓ 与旧软件中心位姿一致":"✗ 几何参数已改，参考值不再适用");
+}
+
+/* ---------- 3D render ---------- */
+const cv=document.getElementById("cv"),ctx=cv.getContext("2d");
+let W=0,H=0;
+function resize(){
+  const r=cv.getBoundingClientRect(),d=devicePixelRatio||1;
+  W=r.width;H=r.height;cv.width=W*d;cv.height=H*d;ctx.scale(d,d);
+  draw();
+}
+window.addEventListener("resize",resize);
+
+function project(p){
+  const v=state.view;
+  const ca=Math.cos(v.az),sa=Math.sin(v.az);
+  const x1=p[0]*ca+p[1]*sa, y1=-p[0]*sa+p[1]*ca, z1=p[2];
+  const ce=Math.cos(v.el),se=Math.sin(v.el);
+  const y2=y1*ce-z1*se, z2=y1*se+z1*ce;
+  const sc=Math.min(W,H)/620*v.scale;
+  return {x:W/2+x1*sc+v.pan[0], y:H/2-z2*sc+v.pan[1], d:y2};
+}
+function line(a,b,color,width,dash){
+  const p=project(a),q=project(b);
+  ctx.beginPath();ctx.moveTo(p.x,p.y);ctx.lineTo(q.x,q.y);
+  ctx.strokeStyle=color;ctx.lineWidth=width||1;
+  ctx.setLineDash(dash||[]);ctx.stroke();ctx.setLineDash([]);
+}
+function dot3(p,color,r){
+  const s=project(p);ctx.beginPath();ctx.arc(s.x,s.y,r||4,0,Math.PI*2);
+  ctx.fillStyle=color;ctx.fill();
+}
+function label3(p,text,color){
+  const s=project(p);ctx.fillStyle=color;ctx.font="11px ui-monospace,Consolas,monospace";
+  ctx.fillText(text,s.x+7,s.y-7);
+}
+function draw(){
+  if(!W||!H)return;
+  ctx.clearRect(0,0,W,H);
+  const s=makeSolver(state.g);
+  const P=state.pose;
+  // ground grid
+  ctx.strokeStyle="rgba(139,148,158,.10)";ctx.lineWidth=1;
+  for(let gx=-300;gx<=300;gx+=100)line([gx,-300,0],[gx,300,0],"rgba(139,148,158,.10)",1);
+  for(let gy=-300;gy<=300;gy+=100)line([-300,gy,0],[300,gy,0],"rgba(139,148,158,.10)",1);
+  line([0,0,0],[120,0,0],"#f85149",2);
+  line([0,0,0],[0,120,0],"#3fb950",2);
+  line([0,0,0],[0,0,120],"#58a6ff",2);
+
+  const As=s.A;
+  const Cs=[0,1,2,3,4,5].map(i=>cPoint(s,i,P.roll,P.pitch,P.yaw,state.pos[0],state.pos[1],state.pos[2]));
+  const Bs=[0,1,2,3,4,5].map(i=>bPoint(s,state.angles[i],i));
+
+  // base platform outline (pairs by angle)
+  for(let i=0;i<6;i++)line(As[i],As[(i+1)%6],"rgba(88,166,255,.5)",2,[4,3]);
+  // moving platform outline
+  for(let i=0;i<6;i++)line(Cs[i],Cs[(i+1)%6],"rgba(188,140,255,.7)",2);
+
+  const segs=[];
+  for(let i=0;i<6;i++)segs.push({d:project(As[i]).d+project(Bs[i]).d+project(Cs[i]).d, i});
+  segs.sort((a,b)=>b.d-a.d);
+  for(const {i} of segs){
+    line(As[i],Bs[i],COL[i],4);          // shoulder arm
+    line(Bs[i],Cs[i],COL[i],2,[5,3]);    // connecting rod
+    dot3(As[i],COL[i],4);
+    dot3(Bs[i],COL[i],3);
+    dot3(Cs[i],"#e6edf3",4);
+    label3(Cs[i],LEG[i],COL[i]);
+  }
+}
+
+/* ---------- interaction ---------- */
+let drag=null;
+cv.addEventListener("mousedown",e=>{
+  drag={x:e.clientX,y:e.clientY,btn:e.button};
+});
+window.addEventListener("mouseup",()=>drag=null);
+window.addEventListener("mousemove",e=>{
+  if(!drag)return;
+  const dx=e.clientX-drag.x,dy=e.clientY-drag.y;
+  if(drag.btn===2){state.view.pan[0]+=dx;state.view.pan[1]+=dy;}
+  else{state.view.az+=dx*.008;state.view.el=clamp(state.view.el+dy*.008,-1.4,1.4);}
+  drag.x=e.clientX;drag.y=e.clientY;draw();
+});
+cv.addEventListener("contextmenu",e=>e.preventDefault());
+cv.addEventListener("wheel",e=>{
+  e.preventDefault();
+  state.view.scale=clamp(state.view.scale*(e.deltaY>0?.92:1.08),.35,3);
+  draw();
+},{passive:false});
+
+/* ---------- bind ---------- */
+document.getElementById("mIK").onclick=()=>setMode("ik");
+document.getElementById("mFK").onclick=()=>setMode("fk");
+function setMode(m){
+  stopAnim();state.mode=m;
+  document.getElementById("mIK").classList.toggle("on",m==="ik");
+  document.getElementById("mFK").classList.toggle("on",m==="fk");
+  document.getElementById("poseBox").style.display=m==="ik"?"block":"none";
+  document.getElementById("motorBox").style.display=m==="fk"?"block":"none";
+  if(m==="fk"){
+    const s=makeSolver(state.g),p=state.pose;
+    state.motors=ik(s,p.roll,p.pitch,p.yaw,p.px,p.py,p.pz).angles.map(a=>a*R2D);
+    state.fkPos=[p.px,p.py,p.pz];
+  }
+  refreshAll();recompute();
+}
+document.querySelectorAll("[data-preset]").forEach(b=>
+  b.onclick=()=>applyPreset(b.dataset.preset));
+document.getElementById("anim").onclick=startAnim;
+document.getElementById("resetGeo").onclick=()=>{
+  state.g=JSON.parse(JSON.stringify(DEF_G));refreshAll();recompute();
+};
+
+buildUI();
+resize();
+recompute();
+document.getElementById("legend").innerHTML=
+  LEG.map((n,i)=>`<i style="background:${COL[i]}"></i>${n} `).join("")+
+  `<br><span style="color:#8b949e">实线=摆臂 · 虚线=连杆</span>`;
+</script>
+</body>
+</html>
