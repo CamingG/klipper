@@ -74,9 +74,9 @@
     .stage{position:absolute;inset:0}
     canvas{touch-action:none}
     .panel{position:absolute;left:0;right:0;bottom:0;z-index:20;
-      max-height:78dvh;overflow-y:auto;border-right:0;border-top:1px solid var(--line);
+      max-height:34dvh;overflow-y:auto;border-right:0;border-top:1px solid var(--line);
       border-radius:14px 14px 0 0;box-shadow:0 -10px 34px rgba(0,0,0,.55);
-      padding:6px 14px 22px;transform:translateY(101%);transition:transform .25s ease}
+      padding:6px 14px 52px;transform:translateY(101%);transition:transform .25s ease}
     .panel.expanded{transform:translateY(0)}
     .panel-head{display:flex;align-items:center;justify-content:space-between;
       position:sticky;top:-6px;background:var(--panel);z-index:2;
@@ -98,7 +98,8 @@
       max-width:calc(100vw - 16px)}
     .hud .big{font-size:11px}
     .hud td{padding:1px 3px}
-    .legend{right:8px;bottom:64px;padding:6px 8px;font-size:9px}
+    .legend{right:8px;bottom:64px;padding:6px 8px;font-size:9px;transition:bottom .25s ease}
+    .app.panel-open .legend{bottom:calc(34dvh + 14px)}
     .tip{display:none}
   }
 </style>
@@ -720,6 +721,7 @@ const mobileToggle=document.getElementById("mobileToggle");
 mobileToggle.addEventListener("click",()=>{
   const panel=document.querySelector(".panel");
   const open=panel.classList.toggle("expanded");
+  document.querySelector(".app").classList.toggle("panel-open",open);
   mobileToggle.textContent=open?"收起面板":"控制面板";
   setTimeout(resize,260);
 });
