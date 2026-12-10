@@ -115,8 +115,9 @@
     </div>
 
     <div class="seg">
-      <button id="mIK" class="on">位置 → 电机 (IK)</button>
-      <button id="mFK">电机 → 位置 (FK)</button>
+      <button id="mIK" class="on">位置 → 电机</button>
+      <button id="mFK">六角 → 位姿</button>
+      <button id="mFK6">3腿 → 位置</button>
     </div>
 
     <h2>预设位姿</h2>
@@ -137,8 +138,8 @@
     </div>
 
     <div id="motorBox" style="display:none">
-      <h2>电机角 (度)</h2>
-      <div class="note">固定姿态下只有 3 个自由度：<b>a / c / e</b> 可拖动，<b>b / d / f</b> 由机构约束自动求出（只读导出）。</div>
+      <h2>电机反馈角 (度)</h2>
+      <div class="note" id="motorNote"></div>
       <div id="motorInputs"></div>
     </div>
 
@@ -177,6 +178,7 @@ const state={
   pose:{roll:0,pitch:0,yaw:0,px:0,py:0,pz:300},
   motors:[1.328,1.328,1.328,1.328,1.328,1.328],
   fkPos:[0,0,300],
+  fk6Pos:[0,0,300,0,0,0],   // solved pose from six feedback angles
   view:{az:0.65,el:0.42,scale:1.0,pan:[0,0]},
   angles:[], pos:[0,0,300], ok:true, errs:[],
   anim:null, animT:0
@@ -307,6 +309,83 @@ function fkFrom(solver,target,roll,pitch,yaw,initial){
   return p;
 }
 
+/* ---------- solve NxN linear system (used by FK6) ---------- */
+function solveN(A,b,n){
+  const m=A.map((row,i)=>row.slice().concat([b[i]]));
+  for(let c=0;c<n;c++){
+    let piv=c;
+    for(let r=c+1;r<n;r++)if(Math.abs(m[r][c])>Math.abs(m[piv][c]))piv=r;
+    if(Math.abs(m[piv][c])<1e-12)return null;
+    [m[c],m[piv]]=[m[piv],m[c]];
+    for(let r=c+1;r<n;r++){
+      const f=m[r][c]/m[c][c];
+      for(let k=c;k<=n;k++)m[r][k]-=f*m[c][k];
+    }
+  }
+  const o=new Array(n).fill(0);
+  for(let r=n-1;r>=0;r--){
+    let v=m[r][n];
+    for(let k=r+1;k<n;k++)v-=m[r][k]*o[k];
+    o[r]=v/m[r][r];
+  }
+  return o;
+}
+
+// Six feedback angles -> full 6-DOF pose.  Real feedback angles are
+// self-consistent (they came from one actual pose), so all six rod-length
+// constraints can be satisfied simultaneously.  Solve q=[x,y,z,roll,pitch,yaw]
+// by Levenberg-Marquardt on residual_i = |C_i(q)-B_i(omega_i)| - Lbc (mm).
+// The rod-length Jacobian is full rank 6 at normal working poses.
+function rodResidual(s,q,target){
+  const [px,py,pz,roll,pitch,yaw]=q,out=new Array(6);
+  for(let i=0;i<6;i++){
+    const B=bPoint(s,target[i],i);
+    const C=cPoint(s,i,roll,pitch,yaw,px,py,pz);
+    out[i]=len(sub(C,B))-s.g.Lbc;
+  }
+  return out;
+}
+function rms(a){return Math.sqrt(a.reduce((v,x)=>v+x*x,0)/a.length);}
+function fk6(solver,target,initial){
+  const seeds=[initial,[0,0,300,0,0,0],[150,0,300,0,0,0],
+               [0,150,300,0,0,0],[-150,0,300,0,0,0],[0,0,300,10,5,20]]
+              .filter(Boolean);
+  let best=[0,0,300,0,0,0],bestE=Infinity;
+  for(const seed of seeds){
+    let q=seed.slice(),lam=1e-3,e=rms(rodResidual(solver,q,target));
+    for(let it=0;it<220;it++){
+      const r=rodResidual(solver,q,target);
+      const J=[];
+      for(let k=0;k<6;k++){
+        const qq=q.slice();qq[k]+=1e-4;
+        J.push(rodResidual(solver,qq,target).map((v,i)=>(v-r[i])/1e-4));
+      }
+      // J[k][i] = d r_i / d q_k ; H = J^T J
+      const H=Array.from({length:6},()=>new Array(6).fill(0)),g=new Array(6).fill(0);
+      for(let k=0;k<6;k++)for(let i=0;i<6;i++){
+        g[k]+=J[k][i]*r[i];
+        for(let m=0;m<6;m++)H[k][m]+=J[k][i]*J[m][i];
+      }
+      let dq=null;
+      for(let a=0;a<14;a++){
+        const Hd=H.map((row,i)=>row.map((v,j)=>i===j?v*(1+lam):v));
+        dq=solveN(Hd,g,6);
+        if(dq)break;lam*=10;
+      }
+      if(!dq)break;
+      const step=dq.map((v,k)=>clamp(v,k<3?-20:-5,k<3?20:5));
+      const qn=q.map((v,k)=>v-step[k]);
+      const en=rms(rodResidual(solver,qn,target));
+      if(en<e){q=qn;e=en;lam=Math.max(1e-10,lam*0.3);}
+      else lam=Math.min(1e8,lam*8);
+      if(e<1e-8)break;
+    }
+    if(e<bestE){bestE=e;best=q;}
+    if(bestE<1e-8)break;
+  }
+  return {q:best,err:bestE};
+}
+
 /* ---------- geometry points ---------- */
 function cPoint(solver,leg,roll,pitch,yaw,px,py,pz){
   const g=solver.g;
@@ -324,8 +403,9 @@ function bPoint(solver,omegaRad,leg){
 
 /* ---------- sync motor sliders with IK result ---------- */
 function syncMotorDisplay(){
-  // IK: all six are outputs.  FK: only b/d/f are outputs; a/c/e are inputs.
-  const idx=state.mode==="ik"?[0,1,2,3,4,5]:FOLLOW;
+  // IK / FK6: six angles are all inputs or all outputs.
+  // FK (3-leg): only b/d/f are outputs, a/c/e are inputs.
+  const idx=state.mode==="fk"?FOLLOW:[0,1,2,3,4,5];
   for(const i of idx) state.motors[i]=state.angles[i]*R2D;
   motorRefreshers.forEach(f=>f());
 }
@@ -334,22 +414,33 @@ function syncMotorDisplay(){
 function recompute(){
   const s=makeSolver(state.g);
   const P=state.pose;
+  let roll=P.roll,pitch=P.pitch,yaw=P.yaw;
   if(state.mode==="ik"){
-    const r=ik(s,P.roll,P.pitch,P.yaw,P.px,P.py,P.pz);
+    const r=ik(s,roll,pitch,yaw,P.px,P.py,P.pz);
     state.angles=r.angles; state.ok=r.ok;
     state.pos=[P.px,P.py,P.pz];
+  }else if(state.mode==="fk6"){
+    const target=state.motors.map(d=>d*DEG);
+    const sol=fk6(s,target,state.fk6Pos);
+    state.fk6Pos=sol.q.slice();
+    state.pos=sol.q.slice(0,3);
+    roll=sol.q[3];pitch=sol.q[4];yaw=sol.q[5];
+    state.fkPose={roll,pitch,yaw};
+    state.angles=target.slice();
+    state.ok=sol.err<1e-3;
   }else{
     const target=state.motors.map(d=>d*DEG);
     state.fkPos=fk(s,target,P.roll,P.pitch,P.yaw,state.fkPos);
     state.pos=state.fkPos.slice();
     const solved=ik(s,P.roll,P.pitch,P.yaw,state.pos[0],state.pos[1],state.pos[2]);
-    state.angles=solved.angles.slice();   // all six, followers included
+    state.angles=solved.angles.slice();
     state.ok=solved.ok;
   }
+  state.dispPose={roll,pitch,yaw};
   state.errs=[];
   for(let i=0;i<6;i++){
     const B=bPoint(s,state.angles[i],i);
-    const C=cPoint(s,i,P.roll,P.pitch,P.yaw,state.pos[0],state.pos[1],state.pos[2]);
+    const C=cPoint(s,i,roll,pitch,yaw,state.pos[0],state.pos[1],state.pos[2]);
     state.errs.push(len(sub(C,B))-state.g.Lbc);
   }
   syncMotorDisplay();
@@ -414,11 +505,12 @@ const PRESETS={
 function applyPreset(name){
   stopAnim();
   Object.assign(state.pose,PRESETS[name]);
-  if(state.mode==="fk"){
+  if(state.mode!=="ik"){
     const s=makeSolver(state.g),p=PRESETS[name];
     const r=ik(s,p.roll,p.pitch,p.yaw,p.px,p.py,p.pz);
     state.motors=r.angles.map(a=>a*R2D);
-    state.fkPos=[p.px,p.py,p.pz];
+    if(state.mode==="fk6")state.fk6Pos=[p.px,p.py,p.pz,p.roll,p.pitch,p.yaw];
+    else state.fkPos=[p.px,p.py,p.pz];
   }
   refreshAll();recompute();
 }
@@ -434,7 +526,7 @@ function startAnim(){
     state.pose.pz=300+50*Math.sin(ph);
     state.pose.px=120*Math.sin(ph*0.7);
     state.pose.py=60*Math.cos(ph*0.5);
-    if(state.mode==="fk"){
+    if(state.mode!=="ik"){
       const s=makeSolver(state.g),p=state.pose;
       state.motors=ik(s,p.roll,p.pitch,p.yaw,p.px,p.py,p.pz).angles.map(a=>a*R2D);
     }
@@ -449,6 +541,7 @@ function drawHUD(){
   const h=document.getElementById("hud");
   const maxErr=Math.max(...state.errs.map(Math.abs));
   const good=state.ok&&maxErr<1e-3;
+  const dp=state.dispPose||state.pose;
   let rows="";
   for(let i=0;i<6;i++){
     const e=state.errs[i];
@@ -457,10 +550,12 @@ function drawHUD(){
       `<td>${(state.angles[i]*R2D).toFixed(3)}°</td>`+
       `<td style="color:${col}">${e>=0?"+":""}${e.toFixed(3)}</td></tr>`;
   }
-  h.innerHTML=`<div class="big">${state.mode==="ik"?"IK 解算结果":"FK 解算结果"} `+
+  const title={ik:"IK 位置 → 电机",fk6:"FK6 六角 → 完整位姿",fk:"FK 3腿 → 位置"}[state.mode];
+  h.innerHTML=`<div class="big">${title} `+
     `<span style="color:${good?"var(--ok)":"var(--bad)"}">`+
     `${good?"● 闭合":"● 异常"}</span></div>`+
     `位置 X ${state.pos[0].toFixed(2)}  Y ${state.pos[1].toFixed(2)}  Z ${state.pos[2].toFixed(2)} mm<br>`+
+    `姿态 R ${dp.roll.toFixed(2)}°  P ${dp.pitch.toFixed(2)}°  Y ${dp.yaw.toFixed(2)}°<br>`+
     `<table><tr><td>腿</td><td>电机角</td><td>杆长误差</td></tr>${rows}</table>`;
 
   const chk=document.getElementById("check");
@@ -514,7 +609,7 @@ function draw(){
   if(!W||!H)return;
   ctx.clearRect(0,0,W,H);
   const s=makeSolver(state.g);
-  const P=state.pose;
+  const P=state.dispPose||state.pose;
   // ground grid
   ctx.strokeStyle="rgba(139,148,158,.10)";ctx.lineWidth=1;
   for(let gx=-300;gx<=300;gx+=100)line([gx,-300,0],[gx,300,0],"rgba(139,148,158,.10)",1);
@@ -593,18 +688,24 @@ cv.addEventListener("wheel",e=>{
 
 /* ---------- bind ---------- */
 document.getElementById("mIK").onclick=()=>setMode("ik");
-document.getElementById("mFK").onclick=()=>setMode("fk");
+document.getElementById("mFK").onclick=()=>setMode("fk6");
+document.getElementById("mFK6").onclick=()=>setMode("fk");
 function setMode(m){
   stopAnim();state.mode=m;
   document.getElementById("mIK").classList.toggle("on",m==="ik");
-  document.getElementById("mFK").classList.toggle("on",m==="fk");
+  document.getElementById("mFK").classList.toggle("on",m==="fk6");
+  document.getElementById("mFK6").classList.toggle("on",m==="fk");
   document.getElementById("poseBox").style.display=m==="ik"?"block":"none";
-  document.getElementById("motorBox").style.display=m==="fk"?"block":"none";
+  document.getElementById("motorBox").style.display=m==="ik"?"none":"block";
+  document.getElementById("motorNote").innerHTML=m==="fk6"
+    ? `六个电机反馈角 → 同时解出 <b>XYZ + roll/pitch/yaw</b>。反馈角来自同一真实位姿，六个杆长约束可同时闭合。`
+    : `固定姿态下只有 3 个自由度：<b>a / c / e</b> 可拖动，<b>b / d / f</b> 由机构约束自动求出（只读导出）。`;
   motorRefreshers.forEach((f,i)=>{f.input.disabled=(m==="fk"&&FOLLOW.includes(i));});
-  if(m==="fk"){
+  if(m!=="ik"){
     const s=makeSolver(state.g),p=state.pose;
     state.motors=ik(s,p.roll,p.pitch,p.yaw,p.px,p.py,p.pz).angles.map(a=>a*R2D);
-    state.fkPos=[p.px,p.py,p.pz];
+    if(m==="fk6")state.fk6Pos=[p.px,p.py,p.pz,p.roll,p.pitch,p.yaw];
+    else state.fkPos=[p.px,p.py,p.pz];
   }
   refreshAll();recompute();
 }
