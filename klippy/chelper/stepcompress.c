@@ -28,9 +28,16 @@
 #define CHECK_LINES 1
 #define QUEUE_START_SIZE 1024
 
+// Storage for queuing steps (only lower 32 bits of step clock are stored as
+// optimization to reduce memory, improve cache usage, and reduce 64 bit ops)
+struct qstep {
+    uint32_t clock32;
+};
+
+// Main stepcompress object storage
 struct stepcompress {
     // Buffer management
-    uint32_t *queue, *queue_end, *queue_pos, *queue_next;
+    struct qstep *queue, *queue_end, *queue_pos, *queue_next;
     // Internal tracking
     uint32_t max_error;
     double mcu_time_offset, mcu_freq, last_step_print_time;
@@ -48,17 +55,20 @@ struct stepcompress {
     struct list_head history_list;
 };
 
+// Parameters of a single queue_step command
 struct step_move {
-    uint32_t interval;
+    uint64_t interval;
     uint16_t count;
     int16_t add;
 };
 
+// Storage for internal history of recently sent queue_step commands
 struct history_steps {
     struct list_node node;
     uint64_t first_clock, last_clock;
     int64_t start_position;
-    int step_count, interval, add;
+    uint64_t interval;
+    int step_count, add;
 };
 
 
@@ -85,10 +95,10 @@ struct points {
 // Given a requested step time, return the minimum and maximum
 // acceptable times
 static inline struct points
-minmax_point(struct stepcompress *sc, uint32_t *pos)
+minmax_point(struct stepcompress *sc, struct qstep *pos)
 {
-    uint32_t lsc = sc->last_step_clock, point = *pos - lsc;
-    uint32_t prevpoint = pos > sc->queue_pos ? *(pos-1) - lsc : 0;
+    uint32_t lsc = sc->last_step_clock, point = pos->clock32 - lsc;
+    uint32_t prevpoint = pos > sc->queue_pos ? (pos-1)->clock32 - lsc : 0;
     uint32_t max_error = (point - prevpoint) / 2;
     if (max_error > sc->max_error)
         max_error = sc->max_error;
@@ -105,7 +115,7 @@ minmax_point(struct stepcompress *sc, uint32_t *pos)
 static struct step_move
 compress_bisect_add(struct stepcompress *sc)
 {
-    uint32_t *qlast = sc->queue_next;
+    struct qstep *qlast = sc->queue_next;
     if (qlast > sc->queue_pos + 65535)
         qlast = sc->queue_pos + 65535;
     struct points point = minmax_point(sc, sc->queue_pos);
@@ -209,8 +219,8 @@ check_line(struct stepcompress *sc, struct step_move move)
         return 0;
     if (!move.count || (!move.interval && !move.add && move.count > 1)
         || move.interval >= 0x80000000) {
-        errorf("stepcompress o=%d i=%d c=%d a=%d: Invalid sequence"
-               , sc->oid, move.interval, move.count, move.add);
+        errorf("stepcompress o=%d i=%lld c=%d a=%d: Invalid sequence"
+               , sc->oid, (long long)move.interval, move.count, move.add);
         return ERROR_RET;
     }
     uint32_t interval = move.interval, p = 0;
@@ -220,14 +230,14 @@ check_line(struct stepcompress *sc, struct step_move move)
         p += interval;
         if (p < point.minp || p > point.maxp) {
             errorf("stepcompress o=%d i=%d c=%d a=%d: Point %d: %d not in %d:%d"
-                   , sc->oid, move.interval, move.count, move.add
+                   , sc->oid, (int32_t)move.interval, move.count, move.add
                    , i+1, p, point.minp, point.maxp);
             return ERROR_RET;
         }
         if (interval >= 0x80000000) {
             errorf("stepcompress o=%d i=%d c=%d a=%d:"
                    " Point %d: interval overflow %d"
-                   , sc->oid, move.interval, move.count, move.add
+                   , sc->oid, (int32_t)move.interval, move.count, move.add
                    , i+1, interval);
             return ERROR_RET;
         }
@@ -336,15 +346,17 @@ stepcompress_set_time(struct stepcompress *sc
 
 // Helper to create a queue_step command from a 'struct step_move'
 static void
-add_move(struct stepcompress *sc, uint64_t first_clock, struct step_move *move)
+add_move(struct stepcompress *sc, struct step_move *move)
 {
+    uint64_t first_clock = sc->last_step_clock + move->interval;
     int32_t addfactor = move->count*(move->count-1)/2;
-    uint32_t ticks = move->add*addfactor + move->interval*(move->count-1);
+    uint32_t interval32 = move->interval;
+    uint32_t ticks = move->add*addfactor + interval32*(move->count-1);
     uint64_t last_clock = first_clock + ticks;
 
     // Create and queue a queue_step command
     uint32_t msg[5] = {
-        sc->queue_step_msgtag, sc->oid, move->interval, move->count, move->add
+        sc->queue_step_msgtag, sc->oid, interval32, move->count, move->add
     };
     struct queue_message *qm = message_alloc_and_encode(msg, 5);
     qm->min_clock = qm->req_clock = sc->last_step_clock;
@@ -377,7 +389,7 @@ queue_flush(struct stepcompress *sc, uint64_t move_clock)
         if (ret)
             return ret;
 
-        add_move(sc, sc->last_step_clock + move.interval, &move);
+        add_move(sc, &move);
 
         if (sc->queue_pos + move.count >= sc->queue_next) {
             sc->queue_pos = sc->queue_next = sc->queue;
@@ -394,7 +406,7 @@ static int
 stepcompress_flush_far(struct stepcompress *sc, uint64_t abs_step_clock)
 {
     struct step_move move = { abs_step_clock - sc->last_step_clock, 1, 0 };
-    add_move(sc, abs_step_clock, &move);
+    add_move(sc, &move);
     calc_last_step_print_time(sc);
     return 0;
 }
@@ -418,28 +430,13 @@ set_next_step_dir(struct stepcompress *sc, int sdir)
     return 0;
 }
 
-// Slow path for queue_append() - handle next step far in future
-static int
-queue_append_far(struct stepcompress *sc)
-{
-    uint64_t step_clock = sc->next_step_clock;
-    sc->next_step_clock = 0;
-    int ret = queue_flush(sc, step_clock - CLOCK_DIFF_MAX + 1);
-    if (ret)
-        return ret;
-    if (step_clock >= sc->last_step_clock + CLOCK_DIFF_MAX)
-        return stepcompress_flush_far(sc, step_clock);
-    *sc->queue_next++ = step_clock;
-    return 0;
-}
-
 // Slow path for queue_append() - expand the internal queue storage
 static int
 queue_append_extend(struct stepcompress *sc)
 {
     if (sc->queue_next - sc->queue_pos > 65535 + 2000) {
         // No point in keeping more than 64K steps in memory
-        uint32_t flush = (*(sc->queue_next-65535)
+        uint32_t flush = ((sc->queue_next-65535)->clock32
                           - (uint32_t)sc->last_step_clock);
         int ret = queue_flush(sc, sc->last_step_clock + flush);
         if (ret)
@@ -466,9 +463,25 @@ queue_append_extend(struct stepcompress *sc)
         sc->queue_next = sc->queue + in_use;
     }
 
-    *sc->queue_next++ = sc->next_step_clock;
+    sc->queue_next->clock32 = sc->next_step_clock;
+    sc->queue_next++;
     sc->next_step_clock = 0;
     return 0;
+}
+
+// Slow path for queue_append() - handle next step far in future
+static int
+queue_append_far(struct stepcompress *sc)
+{
+    uint64_t step_clock = sc->next_step_clock;
+    int ret = queue_flush(sc, step_clock - CLOCK_DIFF_MAX + 1);
+    if (ret)
+        return ret;
+    if (step_clock >= sc->last_step_clock + CLOCK_DIFF_MAX) {
+        sc->next_step_clock = 0;
+        return stepcompress_flush_far(sc, step_clock);
+    }
+    return queue_append_extend(sc);
 }
 
 // Add a step time to the queue (flushing the queue if needed)
@@ -484,7 +497,8 @@ queue_append(struct stepcompress *sc)
         return queue_append_far(sc);
     if (unlikely(sc->queue_next >= sc->queue_end))
         return queue_append_extend(sc);
-    *sc->queue_next++ = sc->next_step_clock;
+    sc->queue_next->clock32 = sc->next_step_clock;
+    sc->queue_next++;
     sc->next_step_clock = 0;
     return 0;
 }
