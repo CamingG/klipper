@@ -27,7 +27,7 @@ struct rss6_stepper {
     double Ax, Ay, Az;
     // Geometry (mm, radians)
     double base_angle;    // s0[leg] - moving platform joint angle
-    double fy;            // base offset (used as C-point local y offset)
+    double rx, hz, fy;    // base radius, base height, base offset
     double arm_len;       // Lab - shoulder arm length
     double rod_len;       // Lbc - connecting rod length
     double plat_radius;   // Rx
@@ -90,24 +90,28 @@ rss6_stepper_calc_position(struct stepper_kinematics *sk, struct move *m,
     double Lab = rs->arm_len, Lbc = rs->rod_len;
     double ac2 = nx * nx + ny * ny + nz * nz;
 
-    // Physical closure |C - B| == Lbc gives:
-    // ab2*sin(omega+seta2) = (|ac|^2 + Lab^2 - Lbc^2)/2
+    // Faithful port of RSSCaculate.cs lines 222-235.  NOTE: the C# uses
+    // Atan(b/a), NOT Atan2(b,a) - a 180-degree difference when a<0.
+    double w = (Lbc * Lbc - Lab * Lab - ac2) / 2.0;
+    w += rs->Ax * nx + rs->Ay * ny + rs->Az * nz;
+    w += (-rs->rx * nx * cs + rs->fy * nx * ss
+          - rs->rx * ny * ss - rs->fy * ny * cs
+          - rs->hz * nz);
     double a = -nz * Lab;
     double b = nx * cs * Lab + ny * ss * Lab;
     double ab2 = sqrt(a * a + b * b);
     if (ab2 < 1e-9)
         return 0.;
-    double w = (ac2 + Lab * Lab - Lbc * Lbc) / (2.0 * ab2);
+    w /= ab2;
     if (w < -1.0) w = -1.0;
     if (w > 1.0)  w = 1.0;
-    // pi-asin branch: platform above the base
-    double omega = 3.14159265358979323846 - asin(w) - atan2(b, a);
-    return omega;             // motor angle in radians
+    double seta2 = (a == 0.) ? copysign(1.5707963267948966, b) : atan(b / a);
+    return asin(w) - seta2;   // motor angle in radians
 }
 
 struct stepper_kinematics * __visible
 rss6_stepper_alloc(int leg, double Ax, double Ay, double Az,
-                   double base_angle, double fy,
+                   double base_angle, double rx, double hz, double fy,
                    double arm_len, double rod_len,
                    double plat_radius, double plat_height)
 {
@@ -116,7 +120,7 @@ rss6_stepper_alloc(int leg, double Ax, double Ay, double Az,
     rs->leg = leg;
     rs->Ax = Ax; rs->Ay = Ay; rs->Az = Az;
     rs->base_angle = base_angle;
-    rs->fy = fy;
+    rs->rx = rx; rs->hz = hz; rs->fy = fy;
     rs->arm_len = arm_len;
     rs->rod_len = rod_len;
     rs->plat_radius = plat_radius;

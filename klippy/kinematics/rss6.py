@@ -84,8 +84,9 @@ class RSS6Kinematics:
             ax, ay, az = self.solver.A[i]
             s.setup_itersolve(
                 'rss6_stepper_alloc', i, ax, ay, az,
-                math.radians(plat_angles[i]), base_offset,
-                arm_length, rod_length, plat_radius, plat_height)
+                math.radians(plat_angles[i]), base_radius, base_height,
+                base_offset, arm_length, rod_length, plat_radius,
+                plat_height)
             s.set_trapq(toolhead.get_trapq())
             self.steppers.append(s)
             self.sks.append(s.get_stepper_kinematics())
@@ -114,7 +115,7 @@ class RSS6Kinematics:
             radians = stepper_positions[s.get_name()]
             angles.append(math.degrees(radians))
         pos = self.solver.cartesian_from_angles(
-            angles, self.roll, self.pitch, self.yaw)
+            angles, self.roll, self.pitch, self.yaw, initial=self._last_pos)
         self._last_pos = list(pos)
         return pos
 

@@ -1,9 +1,13 @@
 # 6-RSS parallel robot inverse kinematics math
 #
-# Geometry and closure equation taken from CamingG/6-RSS-Robot
-# (RSS/RSSCaculate.cs, 2024) by Caming Yang.  The inverse solution is
-# rebuilt from the physical closure |C - B| = rod_length; the original C#
-# formula carried an inconsistent fy term and has been dropped.
+# Faithful port of CamingG/6-RSS-Robot (RSS/RSSCaculate.cs, 2024) by
+# Caming Yang.  The C# original used MathNet.Numerics complex
+# DenseMatrix/DenseVector; this module implements the same math with plain
+# Python floats and tuples (Klipper has no external math deps).
+#
+# IMPORTANT: the C# solver uses Math.Atan(b/a), NOT Math.Atan2(b,a).
+# These differ by 180 degrees when a<0.  Do not "fix" this - it is required
+# to reproduce the original solver's motor angles.
 #
 # This file may be distributed under the terms of the GNU GPLv3 license.
 #
@@ -22,14 +26,10 @@ Inputs (pose):
 Output:
     six motor angles omega[0..5] in DEGREES (one per leg)
 
-Closure model:
-    A[i] = Rz(p0[i]) * (rx, +/-fy, hz)          fixed shoulder point
-    B[i] = A[i] + Rz(s0[i]) * Ry(w[i]) * (Lab, 0, 0)
-    C[i] = Sr * Rz(s0[i]) * (Rx, +/-Fy, Hz) + Sp
-    |C[i] - B[i]| = Lbc
-
-Rotation convention matches the C# original:
-    Sr = Rz(yaw) * Ry(pitch) * Rx(roll)
+The algorithm is a direct port of RssCaculate.GetMotorRotation().
+Rotation convention matches the original:
+    Sr = Rz(alpha) * Ry(beta) * Rx(gamma)
+where alpha=yaw(RoZ), beta=pitch(RoY), gamma=roll(RoX).
 """
 
 import math
@@ -109,43 +109,15 @@ def _cross(a, b):
             a[0] * b[1] - a[1] * b[0])
 
 
-def _trilateration(c1, c2, c3, radius2):
-    """Intersect three equal-radius spheres.  Returns one of two roots."""
-    s21 = _vec_sub(c2, c1)
-    s31 = _vec_sub(c3, c1)
-    d = _norm(s21)
-    if d < 1e-9:
-        raise ValueError("degenerate sphere centers")
-    ex = tuple(v / d for v in s21)
-    i = _dot(ex, s31)
-    vey = _vec_sub(s31, tuple(i * v for v in ex))
-    eyn = _norm(vey)
-    if eyn < 1e-9:
-        raise ValueError("collinear sphere centers")
-    ey = tuple(v / eyn for v in vey)
-    ez = _cross(ex, ey)
-    j = _dot(ey, s31)
-    x = d / 2.
-    y = (-x * x + (x - i)**2 + j*j) / (2. * j)
-    z = -math.sqrt(max(0., radius2 - x*x - y*y))
-    off = _vec_add(tuple(x*v for v in ex),
-                   _vec_add(tuple(y*v for v in ey), tuple(z*v for v in ez)))
-    return _vec_add(c1, off)
-
-
-def _reflect_point(p, centers):
-    """Mirror p across the plane defined by three sphere centers."""
-    c1 = centers[0]
-    n = _cross(_vec_sub(centers[1], c1), _vec_sub(centers[2], c1))
-    nn = _norm(n)
-    if nn < 1e-9:
-        return p
-    dist = _dot(_vec_sub(p, c1), n) / nn
-    return tuple(p[k] - 2. * dist * n[k] / nn for k in range(3))
+def _atan_div(b, a):
+    """C# Math.Atan(b/a).  Differs from atan2 by pi when a<0."""
+    if a == 0.:
+        return math.copysign(math.pi / 2., b)
+    return math.atan(b / a)
 
 
 class RSS6Solver:
-    """6-RSS inverse kinematics solver.
+    """6-RSS inverse kinematics solver (faithful C# port).
 
     Geometry parameters are passed as a dict (see DEFAULT_GEOMETRY).
     """
@@ -181,6 +153,8 @@ class RSS6Solver:
         Sp = (px, py, pz)
         Lab = g['arm_length']
         Lbc = g['rod_length']
+        rx = g['base_radius']
+        hz = g['base_height']
         fy = g['base_offset']
         Rx = g['platform_radius']
         Hz = g['platform_height']
@@ -189,9 +163,7 @@ class RSS6Solver:
         success = True
         for i in range(6):
             # C[i] = Sr * (Rz(s0[i]) * (Rx, +/-fy, Hz)) + Sp
-            # NOTE: the C# original used the lowercase 'fy' (base_offset)
-            # here rather than the uppercase 'Fy' (platform_offset).  Kept
-            # for now; see docs/RSS6_KINEMATICS.md for the open question.
+            # NOTE: the C# uses lowercase 'fy' (base_offset) here, not 'Fy'.
             fyy = -fy if i in (0, 2, 4) else fy
             c_local = _mat_vec(_rot_z(g['platform_angles'][i]), (Rx, fyy, Hz))
             c = _vec_add(_mat_vec(Sr, c_local), Sp)
@@ -200,8 +172,12 @@ class RSS6Solver:
             nx, ny, nz = ac
             s0i = g['platform_angles'][i] * DEG
 
-            # ab2*sin(w + seta2) = (|ac|^2 + Lab^2 - Lbc^2)/2
-            # with a = -nz*Lab, b = (nx*cos(s0) + ny*sin(s0))*Lab
+            # Faithful C# w formula (RSSCaculate.cs lines 222-228)
+            w = (Lbc * Lbc - Lab * Lab - _dot(ac, ac)) / 2.0
+            w += _dot(self.A[i], ac)
+            w += (-rx * nx * math.cos(s0i) + fy * nx * math.sin(s0i)
+                  - rx * ny * math.sin(s0i) - fy * ny * math.cos(s0i)
+                  - hz * nz)
             a = -nz * Lab
             b = nx * math.cos(s0i) * Lab + ny * math.sin(s0i) * Lab
             ab2 = math.sqrt(a * a + b * b)
@@ -209,19 +185,21 @@ class RSS6Solver:
                 success = False
                 angles.append(0.)
                 continue
-            w = (_dot(ac, ac) + Lab * Lab - Lbc * Lbc) / (2.0 * ab2)
+            w /= ab2
             if w < -1.0 or w > 1.0:
                 success = False
-            seta2 = math.atan2(b, a)
-            # Two branches satisfy sin(): asin and pi-asin.  This is the
-            # "platform above base" assembly branch.
-            omega = math.pi - math.asin(_clamp(w)) - seta2
+            # C# uses Atan(b/a), NOT Atan2(b,a) - the 180-degree difference
+            seta2 = _atan_div(b, a)
+            omega = math.asin(_clamp(w)) - seta2
             angles.append(omega if not degrees else omega / DEG)
 
         return success, tuple(angles)
 
     def b_point(self, omega_deg, leg):
-        """B = A + Rz(s0[leg]) * Ry(omega) * (arm_length, 0, 0)."""
+        """B = A + Rz(s0[leg]) * Ry(omega) * (arm_length, 0, 0).
+
+        Used by the self-test to check rod-length closure.
+        """
         g = self.g
         w = omega_deg * DEG
         v = (g['arm_length'] * math.cos(w), 0.,
@@ -236,25 +214,62 @@ class RSS6Solver:
         return _mat_vec(_rot_z(g['platform_angles'][leg]),
                         (g['platform_radius'], fyy, g['platform_height']))
 
-    def cartesian_from_angles(self, angles_deg, roll=0., pitch=0., yaw=0.):
+    def cartesian_from_angles(self, angles_deg, roll=0., pitch=0., yaw=0.,
+                              initial=None):
         """Forward kinematics: six motor angles -> platform translation.
 
-        Exact trilateration of three sphere centers derived from legs
-        0, 2 and 4.  The upper root (platform above the base) is returned.
+        The C# solver is only approximately geometrically closed (the fy
+        offset term leaves a small residual on even legs at off-center
+        poses), so there is no exact closed-form forward solution.  Use a
+        damped Gauss-Newton inversion of the same IK; 'initial' seeds it.
         """
-        Sr = self.rotation_matrix(roll, pitch, yaw)
-        legs = (0, 2, 4)
-        centers = [_vec_sub(self.b_point(angles_deg[i], i),
-                            _mat_vec(Sr, self.c_local(i)))
-                   for i in legs]
-        r2 = self.g['rod_length'] ** 2
-        p = _trilateration(*centers, r2)
-        p_alt = _reflect_point(p, centers)
-        return p if p[2] >= p_alt[2] else p_alt
+        p = list(initial) if initial else [0., 0., 300.]
+        for _ in range(20):
+            ok, cur = self.motor_angles(roll, pitch, yaw, *p)
+            resid = [(cur[i] - angles_deg[i]) * DEG for i in range(6)]
+            if max(abs(v) for v in resid) < 1e-8:
+                break
+            h = 0.05
+            cols = []
+            for k in range(3):
+                pp = list(p)
+                pp[k] += h
+                ok2, nxt = self.motor_angles(roll, pitch, yaw, *pp)
+                cols.append([(nxt[i] - cur[i]) * DEG / h for i in range(6)])
+            jac = [[cols[u][i] for u in range(3)] for i in range(6)]
+            hmat = [[sum(jac[i][u] * jac[i][v] for i in range(6))
+                     for v in range(3)] for u in range(3)]
+            gvec = [sum(jac[i][u] * resid[i] for i in range(6))
+                    for u in range(3)]
+            dp = _solve3(hmat, gvec)
+            if dp is None:
+                break
+            for k in range(3):
+                p[k] -= max(-25., min(25., dp[k]))
+        return tuple(p)
 
     def get_shoulder_points(self):
         """Return the six static shoulder points A[i] (for diagnostics)."""
         return self.A
+
+
+def _solve3(h, b):
+    """Solve a 3x3 linear system by Gaussian elimination with pivoting."""
+    m = [list(h[i]) + [b[i]] for i in range(3)]
+    for col in range(3):
+        piv = max(range(col, 3), key=lambda r: abs(m[r][col]))
+        if abs(m[piv][col]) < 1e-12:
+            return None
+        m[col], m[piv] = m[piv], m[col]
+        for row in range(col + 1, 3):
+            f = m[row][col] / m[col][col]
+            for k in range(col, 4):
+                m[row][k] -= f * m[col][k]
+    out = [0.] * 3
+    for row in (2, 1, 0):
+        out[row] = (m[row][3] - sum(m[row][k] * out[k]
+                                   for k in range(row + 1, 3))) / m[row][row]
+    return out
 
 
 def load_solver_from_config(geometry):

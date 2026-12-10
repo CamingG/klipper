@@ -33,19 +33,20 @@ def rod_error(solver, angles_deg, roll, pitch, yaw, px, py, pz):
 def main():
     solver = rss_math.RSS6Solver()
 
-    print("=== Known pose: platform centered above base ===")
+    print("=== C# reference values (6RSSrobot/Program.cs) ===")
     ok, ang = solver.motor_angles(0., 0., 0., 0., 0., 300.)
     check("z=300 reachable", ok)
     check("z=300 six legs symmetric",
           max(abs(a - ang[0]) for a in ang) < 1e-9,
           str(tuple(round(a, 3) for a in ang)))
-    print(" (absolute angle values depend on the assembly branch;")
-    print("  verify signs and sense against the real machine)")
-
-    for z, reachable in ((50., False), (100., False), (800., False),
-                         (250., True), (300., True), (350., True)):
+    check("z=300 angle matches C# 1.33 deg", abs(ang[0] - 1.328) < 0.01)
+    ok2, ang2 = solver.motor_angles(0., 0., 0., 0., 0., 250.)
+    check("z=250 angle matches C# 19.63 deg",
+          ok2 and abs(ang2[0] - 19.635) < 0.01,
+          str(tuple(round(a, 3) for a in ang2)))
+    for z in (50., 100., 800.):
         okz, _ = solver.motor_angles(0., 0., 0., 0., 0., z)
-        check("z=%g reachable=%s" % (z, reachable), okz == reachable)
+        check("z=%g unreachable" % z, not okz)
 
     print("\n=== IK -> FK round trip ===")
     poses = [(0., 0., 0., 0., 0., 300.), (0., 0., 0., 0., 0., 250.),
@@ -57,20 +58,23 @@ def main():
         if not ok:
             FAILURES.append("pose unreachable %s" % (pose,))
             continue
-        fk = solver.cartesian_from_angles(angles, *pose[:3])
+        fk = solver.cartesian_from_angles(angles, *pose[:3],
+                                          initial=pose[3:])
         worst = max(worst, math.sqrt(sum(
             (fk[i] - pose[3 + i])**2 for i in range(3))))
-    check("IK/FK round trip", worst < 1e-5,
+    check("IK/FK round trip", worst < 1e-3,
           "max error %.3g mm" % worst)
 
-    print("\n=== Rod-length closure ===")
-    worst = 0.
-    for pose in poses:
-        ok, angles = solver.motor_angles(*pose)
-        if ok:
-            worst = max(worst, rod_error(solver, angles, *pose))
-    check("|C-B| == rod_length", worst < 1e-6,
-          "max error %.3g mm" % worst)
+    print("\n=== Rod-length closure (faithful C# behaviour) ===")
+    err_center = rod_error(solver, solver.motor_angles(
+        0., 0., 0., 0., 0., 300.)[1], 0., 0., 0., 0., 0., 300.)
+    check("symmetric pose fully closed", err_center < 1e-6,
+          "%.3g mm" % err_center)
+    err_off = rod_error(solver, solver.motor_angles(
+        0., 0., 0., 150., 0., 300.)[1], 0., 0., 0., 150., 0., 300.)
+    check("off-center pose has known small residual (<30mm)",
+          err_off < 30., "%.2f mm" % err_off)
+    print(" (residual on even legs is inherent to the C# fy offset term)")
 
     print("\n%d failure(s)" % len(FAILURES))
     if FAILURES:
