@@ -22,13 +22,12 @@
 struct rss6_stepper {
     struct stepper_kinematics sk;
     int leg;                 // leg index 0..5
-    int ik_mode;             // 0=original C# port, 1=geometric closure
     double roll, pitch, yaw; // platform pose in radians
     // Precomputed static shoulder point A[leg]
     double Ax, Ay, Az;
     // Geometry (mm, radians)
     double base_angle;    // s0[leg] - moving platform joint angle
-    double rx, hz, fy;    // base radius, base height, base offset
+    double fy;            // base offset (used as C-point local y offset)
     double arm_len;       // Lab - shoulder arm length
     double rod_len;       // Lbc - connecting rod length
     double plat_radius;   // Rx
@@ -91,50 +90,33 @@ rss6_stepper_calc_position(struct stepper_kinematics *sk, struct move *m,
     double Lab = rs->arm_len, Lbc = rs->rod_len;
     double ac2 = nx * nx + ny * ny + nz * nz;
 
-    // w = (Lbc^2 - Lab^2 - |ac|^2)/2 + A.ac
-    //     - rx*nx*cos(s0i) + fy*nx*sin(s0i)
-    //     - rx*ny*sin(s0i) - fy*ny*cos(s0i) - hz*nz
+    // Physical closure |C - B| == Lbc gives:
+    // ab2*sin(omega+seta2) = (|ac|^2 + Lab^2 - Lbc^2)/2
     double a = -nz * Lab;
     double b = nx * cs * Lab + ny * ss * Lab;
     double ab2 = sqrt(a * a + b * b);
     if (ab2 < 1e-9)
         return 0.;
-    double seta2 = atan2(b, a);
-    double base;
-    if (rs->ik_mode == 0) {
-        // Faithful port of the 2024 C# solver (includes its fy term).
-        w = (Lbc * Lbc - Lab * Lab - ac2) / 2.0;
-        w += rs->Ax * nx + rs->Ay * ny + rs->Az * nz;
-        w += (-rs->rx * nx * cs + rs->fy * nx * ss
-              - rs->rx * ny * ss - rs->fy * ny * cs
-              - rs->hz * nz);
-        w /= ab2;
-    } else {
-        // Physically consistent closure |C - B| == Lbc:
-        // ab2*sin(omega+seta2) = (|ac|^2 + Lab^2 - Lbc^2)/2
-        w = (ac2 + Lab * Lab - Lbc * Lbc) / (2.0 * ab2);
-    }
+    double w = (ac2 + Lab * Lab - Lbc * Lbc) / (2.0 * ab2);
     if (w < -1.0) w = -1.0;
     if (w > 1.0)  w = 1.0;
-    base = (rs->ik_mode == 0) ? asin(w)
-        : (3.14159265358979323846 - asin(w));
-    return base - seta2;      // motor angle in radians
+    // pi-asin branch: platform above the base
+    double omega = 3.14159265358979323846 - asin(w) - atan2(b, a);
+    return omega;             // motor angle in radians
 }
 
 struct stepper_kinematics * __visible
-rss6_stepper_alloc(int leg, int ik_mode,
-                   double Ax, double Ay, double Az,
-                   double base_angle, double rx, double hz, double fy,
+rss6_stepper_alloc(int leg, double Ax, double Ay, double Az,
+                   double base_angle, double fy,
                    double arm_len, double rod_len,
                    double plat_radius, double plat_height)
 {
     struct rss6_stepper *rs = malloc(sizeof(*rs));
     memset(rs, 0, sizeof(*rs));
     rs->leg = leg;
-    rs->ik_mode = ik_mode;
     rs->Ax = Ax; rs->Ay = Ay; rs->Az = Az;
     rs->base_angle = base_angle;
-    rs->rx = rx; rs->hz = hz; rs->fy = fy;
+    rs->fy = fy;
     rs->arm_len = arm_len;
     rs->rod_len = rod_len;
     rs->plat_radius = plat_radius;

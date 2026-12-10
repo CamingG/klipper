@@ -46,11 +46,6 @@ class RSS6Kinematics:
         plat_offset = gcfg.getfloat('platform_offset', 30.)
         plat_angles = _parse_angles(gcfg.get('platform_angles', None),
                                     (0., 0., 120., 120., 240., 240.), gcfg)
-        ik_mode = gcfg.get('ik_mode', 'original').lower()
-        if ik_mode not in ('original', 'geometric'):
-            raise gcfg.error("rss6: ik_mode must be original or geometric")
-        self.ik_mode = ik_mode
-
         geometry = {
             'base_radius': base_radius, 'base_height': base_height,
             'base_offset': base_offset, 'base_angles': base_angles,
@@ -58,7 +53,7 @@ class RSS6Kinematics:
             'platform_radius': plat_radius, 'platform_height': plat_height,
             'platform_offset': plat_offset, 'platform_angles': plat_angles,
         }
-        self.solver = rss_math.RSS6Solver(geometry, ik_mode=ik_mode)
+        self.solver = rss_math.RSS6Solver(geometry)
         self.geometry = geometry
 
         # Platform attitude (degrees).  XYZ in G1 remains the translation.
@@ -88,10 +83,9 @@ class RSS6Kinematics:
             s = stepper.PrinterStepper(sconfig)
             ax, ay, az = self.solver.A[i]
             s.setup_itersolve(
-                'rss6_stepper_alloc', i, 0 if ik_mode == 'original' else 1,
-                ax, ay, az, math.radians(plat_angles[i]),
-                base_radius, base_height, base_offset, arm_length,
-                rod_length, plat_radius, plat_height)
+                'rss6_stepper_alloc', i, ax, ay, az,
+                math.radians(plat_angles[i]), base_offset,
+                arm_length, rod_length, plat_radius, plat_height)
             s.set_trapq(toolhead.get_trapq())
             self.steppers.append(s)
             self.sks.append(s.get_stepper_kinematics())
@@ -106,8 +100,8 @@ class RSS6Kinematics:
         gcode.register_command('RSS6_CALC', self.cmd_RSS6_CALC,
                                desc=self.cmd_RSS6_CALC_help)
         logging.info(
-            "rss6: initialized ik_mode=%s pose=(%.3f, %.3f, %.3f) "
-            "home=(%.3f, %.3f, %.3f)", ik_mode, self.roll, self.pitch,
+            "rss6: initialized pose=(%.3f, %.3f, %.3f) "
+            "home=(%.3f, %.3f, %.3f)", self.roll, self.pitch,
             self.yaw, *self.home_position)
 
     # Kinematics API ------------------------------------------------------
@@ -120,7 +114,7 @@ class RSS6Kinematics:
             radians = stepper_positions[s.get_name()]
             angles.append(math.degrees(radians))
         pos = self.solver.cartesian_from_angles(
-            angles, self.roll, self.pitch, self.yaw, initial=self._last_pos)
+            angles, self.roll, self.pitch, self.yaw)
         self._last_pos = list(pos)
         return pos
 
@@ -156,7 +150,6 @@ class RSS6Kinematics:
             'homed_axes': '' if self.need_home else 'xyz',
             'axis_minimum': self.axes_min,
             'axis_maximum': self.axes_max,
-            'ik_mode': self.ik_mode,
             'roll': self.roll, 'pitch': self.pitch, 'yaw': self.yaw,
             'motor_angles': self._current_angles(degrees=True),
         }
@@ -202,10 +195,10 @@ class RSS6Kinematics:
         pos = self.toolhead.get_position()
         angles = self._current_angles(degrees=True)
         gcmd.respond_info(
-            "rss6: ik_mode=%s pose=(%.3f, %.3f, %.3f)\n"
+            "rss6: pose=(%.3f, %.3f, %.3f)\n"
             "position=(%.3f, %.3f, %.3f) reachable=%s\n"
             "motor angles (deg): %s" % (
-                self.ik_mode, self.roll, self.pitch, self.yaw,
+                self.roll, self.pitch, self.yaw,
                 pos[0], pos[1], pos[2], self._reachable(pos),
                 " ".join("%s=%.3f" % (n, a)
                          for n, a in zip(LEG_NAMES, angles))))

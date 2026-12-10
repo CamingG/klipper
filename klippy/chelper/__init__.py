@@ -147,8 +147,8 @@ defs_kin_winch = """
 
 defs_kin_rss6 = """
     struct stepper_kinematics *rss6_stepper_alloc(
-        int leg, int ik_mode, double Ax, double Ay, double Az,
-        double base_angle, double rx, double hz, double fy,
+        int leg, double Ax, double Ay, double Az,
+        double base_angle, double fy,
         double arm_len, double rod_len,
         double plat_radius, double plat_height);
     void rss6_stepper_set_pose(struct stepper_kinematics *sk
