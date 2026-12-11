@@ -6,7 +6,7 @@
 #
 # Klipper's struct coord only carries x/y/z, so:
 #   G1 X/Y/Z -> moving-platform translation (mm)
-#   roll/pitch/yaw -> platform attitude, set with RSS6_POSE (degrees)
+#   roll/pitch/yaw -> platform attitude, set with RSS_POSE (degrees)
 #
 # This file may be distributed under the terms of the GNU GPLv3 license.
 import math, logging
@@ -30,6 +30,7 @@ class RSS6PoseAxis:
         self.max_rate = max_rate  # max |deg/s| (0 = unlimited)
         self.trapq = motion_queuing.allocate_trapq()
         self.trapq_append = motion_queuing.lookup_trapq_append()
+        self.toolhead_trapq = toolhead.get_trapq()
         toolhead.add_extra_axis(self, init_pos)
 
     def get_axis_gcode_id(self):
@@ -39,15 +40,36 @@ class RSS6PoseAxis:
         return 'rss6_pose_' + self.axis_id.lower()
 
     def process_move(self, print_time, move, ea_index):
-        axis_r = move.axes_r[ea_index]
+        # The pose trapq only needs a start value, an end value and the same
+        # print-time window as the main move.  Use one constant-velocity
+        # segment instead of trapq's three-phase trapezoid: SLERP wants a
+        # single geodesic across the whole move, and this avoids ambiguous
+        # state at accel/cruise/decel boundaries.
+        total_t = move.accel_t + move.cruise_t + move.decel_t
         start_pos = move.start_pos[ea_index]
-        accel = move.accel * axis_r
-        start_v = move.start_v * axis_r
-        cruise_v = move.cruise_v * axis_r
+        axis_d = move.end_pos[ea_index] - start_pos
+        axis_v = axis_d / total_t if total_t > 0. else 0.
+
+        # A pure attitude move has no XYZ component, so the main trapq has no
+        # active axis and itersolve would skip all six rss6 steppers.  Append
+        # one activation move with a negligible displacement; the physical
+        # position change is negligible, but calc_position() samples the pose
+        # trapqs at each step and drives the IK.
+        if not move.is_kinematic_move and not getattr(
+                move, '_rss6_pose_dummy_added', False):
+            dummy_dist = 1e-6
+            dummy_v = dummy_dist / total_t if total_t > 0. else 0.
+            self.trapq_append(self.toolhead_trapq, print_time,
+                              total_t, 0., 0.,
+                              move.start_pos[0], move.start_pos[1],
+                              move.start_pos[2], 1., 0., 0.,
+                              dummy_v, dummy_v, 0.)
+            move._rss6_pose_dummy_added = True
+
         self.trapq_append(self.trapq, print_time,
-                          move.accel_t, move.cruise_t, move.decel_t,
+                          total_t, 0., 0.,
                           start_pos, 0., 0., 1., 0., 0.,
-                          start_v, cruise_v, accel)
+                          axis_v, axis_v, 0.)
         self.commanded_pos = move.end_pos[ea_index]
 
     def calc_junction(self, prev_move, move, ea_index):
@@ -149,7 +171,7 @@ class RSS6Kinematics:
         # Optional virtual attitude axes (A/B/C -> roll/pitch/yaw).  When
         # enabled, G1 A/B/C values are interpolated by the toolhead into these
         # axes' trapqs; the six itersolvers sample them per step (see C code).
-        # Default is disabled so existing RSS6_POSE setups are unaffected.
+        # Default is disabled so existing RSS_POSE setups are unaffected.
         self.pose_axes = {}   # 'A'/'B'/'C' -> RSS6PoseAxis
         pose_axis_ids = gcfg.get('pose_axes', '').split()
         if pose_axis_ids:
@@ -181,12 +203,12 @@ class RSS6Kinematics:
         self.set_position(self.home_position, "")
 
         gcode = self.printer.lookup_object('gcode')
-        gcode.register_command('RSS6_POSE', self.cmd_RSS6_POSE,
-                               desc=self.cmd_RSS6_POSE_help)
-        gcode.register_command('RSS6_STATUS', self.cmd_RSS6_STATUS,
-                               desc=self.cmd_RSS6_STATUS_help)
-        gcode.register_command('RSS6_CALC', self.cmd_RSS6_CALC,
-                               desc=self.cmd_RSS6_CALC_help)
+        gcode.register_command('RSS_POSE', self.cmd_RSS_POSE,
+                               desc=self.cmd_RSS_POSE_help)
+        gcode.register_command('RSS_STATUS', self.cmd_RSS_STATUS,
+                               desc=self.cmd_RSS_STATUS_help)
+        gcode.register_command('RSS_CALC', self.cmd_RSS_CALC,
+                               desc=self.cmd_RSS_CALC_help)
         logging.info(
             "rss6: initialized pose=(%.3f, %.3f, %.3f) "
             "home=(%.3f, %.3f, %.3f)", self.roll, self.pitch,
@@ -268,8 +290,8 @@ class RSS6Kinematics:
         self.roll, self.pitch, self.yaw = roll, pitch, yaw
 
     # G-Code commands -----------------------------------------------------
-    cmd_RSS6_POSE_help = "Set platform attitude in degrees (RSS6_POSE ROLL= PITCH= YAW=)"
-    def cmd_RSS6_POSE(self, gcmd):
+    cmd_RSS_POSE_help = "Set platform attitude in degrees (RSS_POSE ROLL= PITCH= YAW=)"
+    def cmd_RSS_POSE(self, gcmd):
         self.toolhead.flush_step_generation()
         roll = gcmd.get_float('ROLL', self.roll)
         pitch = gcmd.get_float('PITCH', self.pitch)
@@ -278,21 +300,27 @@ class RSS6Kinematics:
         gcmd.respond_info(
             "rss6 pose: roll=%.3f pitch=%.3f yaw=%.3f" % (roll, pitch, yaw))
 
-    cmd_RSS6_STATUS_help = "Report 6-RSS attitude, position and motor angles"
-    def cmd_RSS6_STATUS(self, gcmd):
+    cmd_RSS_STATUS_help = "Report 6-RSS attitude, position and motor angles"
+    def cmd_RSS_STATUS(self, gcmd):
+        self.toolhead.flush_step_generation()
         pos = self.toolhead.get_position()
         angles = self._current_angles(degrees=True)
+        pose_axes = " ".join(
+            "%s=%.3f" % (aid, pa.commanded_pos)
+            for aid, pa in sorted(self.pose_axes.items()))
         gcmd.respond_info(
             "rss6: pose=(%.3f, %.3f, %.3f)\n"
             "position=(%.3f, %.3f, %.3f) reachable=%s\n"
-            "motor angles (deg): %s" % (
+            "motor angles (deg): %s\n"
+            "pose axes commanded (deg): %s" % (
                 self.roll, self.pitch, self.yaw,
                 pos[0], pos[1], pos[2], self._reachable(pos),
                 " ".join("%s=%.3f" % (n, a)
-                         for n, a in zip(LEG_NAMES, angles))))
+                         for n, a in zip(LEG_NAMES, angles)),
+                pose_axes or "(disabled)"))
 
-    cmd_RSS6_CALC_help = "Solve (without moving) six motor angles for X/Y/Z"
-    def cmd_RSS6_CALC(self, gcmd):
+    cmd_RSS_CALC_help = "Solve (without moving) six motor angles for X/Y/Z"
+    def cmd_RSS_CALC(self, gcmd):
         pos = self.toolhead.get_position()
         px = gcmd.get_float('X', pos[0])
         py = gcmd.get_float('Y', pos[1])

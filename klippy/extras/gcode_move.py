@@ -61,7 +61,10 @@ class GCodeMove:
             toolhead = self.printer.lookup_object('toolhead')
             self.move_with_transform = toolhead.move
             self.position_with_transform = toolhead.get_position
-        self.reset_last_position()
+        # Kinematics may register extra axes before this module is loaded.
+        # Rebuild the axis map now that all printer objects are ready.
+        # (_update_extra_axes() also calls reset_last_position().)
+        self._update_extra_axes()
     def _handle_shutdown(self):
         self.is_printer_ready = False
     def _handle_analyze_shutdown(self, msg, details):

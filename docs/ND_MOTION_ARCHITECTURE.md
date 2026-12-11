@@ -109,7 +109,7 @@ manual_stepper 的 trapq 调用。这些维持现状即可获得新规划行为�
    `move_get_distance` 归一得出，与 XYZ 速度曲线一致。**必须同时搜索 `moves` 和
    `history`**（`motion_queuing.py` 会把已处理 move 移到 history）。
 3. 姿态某轴当前段不转时采用**模态保持**（取该轴最后完成角），不会在纯 XYZ 移动时把
-   姿态弹回全局值；未配置 `pose_axes` 时才回退到全局 `RSS6_POSE`，旧配置完全兼容。
+   姿态弹回全局值；未配置 `pose_axes` 时才回退到全局 `RSS_POSE`，旧配置完全兼容。
 4. 改动只涉及 `rss6.py`、`kin_rss6.c`、`chelper/__init__.py` 的 CFFI 声明，**不改通用
    trapq/coord/itersolve**，也不改 `toolhead.py` 的多轴范数逻辑。
 

@@ -7,7 +7,7 @@
 | 文件 | 作用 |
 | --- | --- |
 | `klippy/kinematics/rss_math.py` | 纯 Python 逆解/正解，无外部依赖 |
-| `klippy/kinematics/rss6.py` | Klipper 运动学类：配置解析、六个 stepper、RSS6_POSE/STATUS/CALC、可达性检查 |
+| `klippy/kinematics/rss6.py` | Klipper 运动学类：配置解析、六个 stepper、RSS_POSE/STATUS/CALC、可达性检查 |
 | `klippy/kinematics/rss6_selftest.py` | 独立自检脚本（不需要 Klipper 运行时） |
 | `klippy/kinematics/rss6_crosscheck.py` | C 层公式逐行转写与 Python 参考的一致性校验 |
 | `klippy/chelper/kin_rss6.c` | C 层 itersolve 回调，每步由 C 计算摆臂电机角（弧度） |
@@ -20,7 +20,7 @@
 Klipper 的 `struct coord` 只有 x/y/z，因此做了如下映射：
 
 - `G1 X/Y/Z` → 动平台平移 `(px, py, pz)`，单位 mm。
-- `roll / pitch / yaw` → 动平台姿态，单位度，通过 `RSS6_POSE` 设置。
+- `roll / pitch / yaw` → 动平台姿态，单位度，通过 `RSS_POSE` 设置。
 - 旋转矩阵与原 C# 一致：`Sr = Rz(yaw) · Ry(pitch) · Rx(roll)`。
 - C 层每个 stepper 的 `calc_position()` 返回该腿摆臂电机的**弧度角**；因此 `rotation_distance` 对每个电机是「每转多少弧度」，直驱时为 `2π ≈ 6.2831853`。
 
@@ -66,7 +66,7 @@ a    = -nz·Lab,   b = (nx·cos(s0) + ny·sin(s0))·Lab
 
 ## 4. 实机注意点
 
-1. **先对齐旧软件**：用 `RSS6_CALC X=0 Y=0 Z=300` 核对六个角度是否仍是 ~1.33°（中心位姿修正后与旧软件一致），再上电。
+1. **先对齐旧软件**：用 `RSS_CALC X=0 Y=0 Z=300` 核对六个角度是否仍是 ~1.33°（中心位姿修正后与旧软件一致），再上电。
 2. **偏心位姿偶数腿角度与旧软件不同**：这是修复 20 mm 残差的必然结果，物理上更准确。若实机按旧软件角度标定了零位，需要重新标定偶数腿。
 3. **动平台偏置 `Fy`**：原 C# 在算 `C[i]` 时用了小写 `fy` 而非大写 `Fy`。默认值同为 30 所以无差别；若实机两个偏置不同，需要确认该用哪个。当前保留原版行为。
 4. **铰链配对**：`p0`/`s0` 默认都是 `0,0,120,120,240,240`。若实际是交叉布置，分别改 `base_angles` / `platform_angles`。
@@ -128,23 +128,23 @@ python3 rss6_selftest.py
 
 | 命令 | 说明 |
 | --- | --- |
-| `RSS6_POSE ROLL=10 PITCH=5 YAW=20` | 设置动平台姿态（度）；保持电机物理位置不变，只重映射命令坐标 |
-| `RSS6_STATUS` | 输出姿态、当前位置、六个电机角和可达性 |
-| `RSS6_CALC X=0 Y=0 Z=300` | 只解算不运动，打印六个目标电机角 |
+| `RSS_POSE ROLL=10 PITCH=5 YAW=20` | 设置动平台姿态（度）；保持电机物理位置不变，只重映射命令坐标 |
+| `RSS_STATUS` | 输出姿态、当前位置、六个电机角和可达性 |
+| `RSS_CALC X=0 Y=0 Z=300` | 只解算不运动，打印六个目标电机角 |
 
 ## 8. 实机初始化建议
 
 1. 断电手动把六个摆臂放到已知姿态，`roll/pitch/yaw` 设为该姿态。
-2. 先执行 `RSS6_CALC` 核对角度符号与方向，再低速度 `G1` 小幅移动。
+2. 先执行 `RSS_CALC` 核对角度符号与方向，再低速度 `G1` 小幅移动。
 3. 六个电机方向若不一致，用 `dir_pin: !PIN` 逐个翻转；`enable_pin` 极性同理。
 4. `G28` 是虚拟回零：把平台手动放到 `home_x/home_y/home_z` 后执行，只声明坐标不产生运动。
-5. 姿态改动（`RSS6_POSE`）会重新分配各电机的命令角；建议在静止、低速状态下进行。
+5. 姿态改动（`RSS_POSE`）会重新分配各电机的命令角；建议在静止、低速状态下进行。
 
 ## 9. 姿态联动（G1 XYA / G1 ABC）
 
 **2026-12-11 新增**：姿态可作为虚拟 G-code 轴参与 G1 轨迹联动，姿态随路径连续变化并走 IK。
 
-配置（默认关闭，不影响现有 `RSS6_POSE` 用法）：
+配置（默认关闭，不影响现有 `RSS_POSE` 用法）：
 
 ```ini
 [rss6]
@@ -166,7 +166,7 @@ pose_axis_max_rate: 0       # 姿态轴最大角速度(度/s)，0=不限
    move 读出起止 RPY，转四元数做球面插值，再转回 RPY。进度 `u` 由梯形距离
    `move_get_distance` 归一得出，与 XYZ 的速度曲线一致；同时查 `moves` 和 `history`。
    相比早期欧拉角线性插值，SLERP 走最短路径、角速度均匀，多轴同时转姿态时不会忽快忽慢。
-3. 未配置 `pose_axes` 时 trapq 指针为 NULL，`calc_position` 回退到全局 `RSS6_POSE`，行为不变。
+3. 未配置 `pose_axes` 时 trapq 指针为 NULL，`calc_position` 回退到全局 `RSS_POSE`，行为不变。
 4. 某姿态轴在当前段不转时采用**模态保持**（modal hold：取该轴最后完成角度），不会在纯 XYZ
    移动时把姿态弹回全局值。四元数约定与 `rss_math.Sr = Rz(yaw)·Ry(pitch)·Rx(roll)` 逐元素一致。
 

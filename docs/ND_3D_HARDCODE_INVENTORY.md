@@ -84,7 +84,7 @@ itersolve 的核心接口 `calc_position_cb(sk, move, move_time) -> 单电机标
 - `klippy/chelper/itersolve.c`：`itersolve_calc_position_from_coord()` 读 coord 分量、
   `itersolve_set_position(x,y,z)` 签名 → NDIM。
 - `klippy/chelper/kin_cartesian.c` / `kin_corexy.c` / `kin_delta.c` 等：读 `coord.x/y/z` → `axis[i]`。
-- `klippy/chelper/kin_rss6.c`：当前姿态靠 `rss6_stepper_set_pose()` 全局设置（RSS6_POSE），
+- `klippy/chelper/kin_rss6.c`：当前姿态靠 `rss6_stepper_set_pose()` 全局设置（RSS_POSE），
   P5 阶段改为从 N 维 coord 的 A/B/C 分量直接读姿态，实现姿态随路径连续插补。
 
 ---

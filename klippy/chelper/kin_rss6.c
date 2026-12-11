@@ -19,10 +19,12 @@
 #include "itersolve.h" // struct stepper_kinematics
 #include "trapq.h" // move_get_coord
 
+#define RSS6_DEG2RAD 0.017453292519943295
+
 struct rss6_stepper {
     struct stepper_kinematics sk;
     int leg;                 // leg index 0..5
-    double roll, pitch, yaw; // platform pose in radians (fallback / RSS6_POSE)
+    double roll, pitch, yaw; // platform pose in radians (fallback / RSS_POSE)
     // Optional pose trapqs (roll/pitch/yaw).  When set, the pose used at each
     // step is sampled from these queues at the absolute print time, enabling
     // G1 X/Y/Z + A/B/C trajectory-linked attitude.  NULL => use global pose.
@@ -123,7 +125,7 @@ rss6_quat_slerp(struct rss6_quat qa, struct rss6_quat qb, double t)
 //        normalized distance progress u in [0,1] (used to drive the slerp).
 //   1 - no covering move, but a completed move exists: axis is idle here, so
 //        start=end=that move's final angle (modal hold, do NOT fall back to
-//        the global RSS6_POSE - that would snap the attitude back on a pure
+//        the global RSS_POSE - that would snap the attitude back on a pure
 //        XYZ move that does not touch this attitude axis).
 //   0 - no move at all: caller uses its fallback pose.
 static int
@@ -137,7 +139,10 @@ rss6_pose_segment(struct trapq *tq, double print_time,
     struct move *last_done = NULL;
     double last_done_end = 0.;
     list_for_each_entry(m, &tq->moves, node) {
-        if (m->move_t <= 0.)
+        // trapq keeps sentinel moves with an enormous move_t and zero axes_r;
+        // they are not real motion and must not override a covering segment.
+        if (m->move_t <= 0.
+            || (m->axes_r.x == 0. && m->axes_r.y == 0. && m->axes_r.z == 0.))
             continue;
         double mt = print_time - m->print_time;
         double total = move_get_distance(m, m->move_t);
@@ -151,7 +156,9 @@ rss6_pose_segment(struct trapq *tq, double print_time,
     }
     if (covering == NULL) {
         list_for_each_entry(m, &tq->history, node) {
-            if (m->move_t <= 0.)
+            if (m->move_t <= 0.
+                || (m->axes_r.x == 0. && m->axes_r.y == 0.
+                    && m->axes_r.z == 0.))
                 continue;
             double mt = print_time - m->print_time;
             double total = move_get_distance(m, m->move_t);
@@ -169,7 +176,13 @@ rss6_pose_segment(struct trapq *tq, double print_time,
         double total = move_get_distance(covering, covering->move_t);
         *start = covering->start_pos.x;
         *end = covering->start_pos.x + covering->axes_r.x * total;
-        *u = (total > 0.) ? move_get_distance(covering, mt) / total : 1.;
+        // A descending attitude segment (eg. A=5 -> 0) has a negative total
+        // distance.  move_get_distance() is negative too, so the ratio stays
+        // in [0,1]; use fabs() only to test for a degenerate zero-length
+        // segment.  Testing `total > 0` here used to force u=1 on every
+        // descending segment, which snapped the SLERP straight to its end
+        // pose and produced a stepcompress Invalid sequence at the boundary.
+        *u = (fabs(total) > 0.) ? move_get_distance(covering, mt) / total : 1.;
         if (*u < 0.) *u = 0.;
         if (*u > 1.) *u = 1.;
         return 2;
@@ -214,12 +227,14 @@ rss6_pose_slerp(struct rss6_stepper *rs, double abs_time,
             break;
         }
     }
-    double r0 = state[0] ? start[0] : fallback[0];
-    double p0 = state[1] ? start[1] : fallback[1];
-    double y0 = state[2] ? start[2] : fallback[2];
-    double r1 = state[0] ? end[0] : fallback[0];
-    double p1 = state[1] ? end[1] : fallback[1];
-    double y1 = state[2] ? end[2] : fallback[2];
+    // Pose trapqs carry degrees (G1 A/B/C and RSS_POSE use degrees), while
+    // the quaternion helpers and rs->roll/pitch/yaw fallback use radians.
+    double r0 = state[0] ? start[0] * RSS6_DEG2RAD : fallback[0];
+    double p0 = state[1] ? start[1] * RSS6_DEG2RAD : fallback[1];
+    double y0 = state[2] ? start[2] * RSS6_DEG2RAD : fallback[2];
+    double r1 = state[0] ? end[0] * RSS6_DEG2RAD : fallback[0];
+    double p1 = state[1] ? end[1] * RSS6_DEG2RAD : fallback[1];
+    double y1 = state[2] ? end[2] * RSS6_DEG2RAD : fallback[2];
     struct rss6_quat q0 = rss6_quat_from_rpy(r0, p0, y0);
     struct rss6_quat q1 = rss6_quat_from_rpy(r1, p1, y1);
     struct rss6_quat q = rss6_quat_slerp(q0, q1, u);
@@ -261,7 +276,7 @@ rss6_stepper_calc_position(struct stepper_kinematics *sk, struct move *m,
 
     // Attitude: sample the pose trapqs at this step's absolute time when the
     // virtual A/B/C axes are configured; otherwise use the global pose set
-    // by RSS6_POSE.  Sampling is per-step, so attitude follows the trajectory
+    // by RSS_POSE.  Sampling is per-step, so attitude follows the trajectory
     // continuously (G1 X/Y/Z + A/B/C linkage) and feeds the same IK.
     double roll = rs->roll, pitch = rs->pitch, yaw = rs->yaw;
     if (rs->pose_tq[0] != NULL || rs->pose_tq[1] != NULL
