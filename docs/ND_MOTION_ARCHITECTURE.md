@@ -104,16 +104,19 @@ manual_stepper 的 trapq 调用。这些维持现状即可获得新规划行为�
 1. `[rss6] pose_axes: A B C` 时，`rss6.py` 把 A/B/C 注册为**无物理电机的虚拟 G-code 轴**，
    每轴有自己的 trapq，借用 toolhead 主 move 的时间基准（`accel_t/cruise_t/decel_t`）。
 2. `kin_rss6.c` 在每个 step 时刻 `t = m->print_time + move_time`，从三个姿态 trapq
-   采样 `roll/pitch/yaw`，代入现有 IK 算出 6 个电机角。**采样必须同时搜索 `moves` 和
-   `history`**，因为 `motion_queuing.py` 会把已处理 move 移到 history。
-3. 采样以绝对时间匹配，`rss6_pose_sample()` 带 fallback；未配置 `pose_axes` 时
-   回退到原全局 `RSS6_POSE` 行为，旧配置/旧 G-code 完全兼容。
+   采样姿态，代入现有 IK 算出 6 个电机角。采样走**四元数 SLERP**（2026-12-11 从欧拉
+   线性插值升级）：读当前段起止 RPY → 转四元数球面插值 → 转回 RPY；进度 `u` 由梯形
+   `move_get_distance` 归一得出，与 XYZ 速度曲线一致。**必须同时搜索 `moves` 和
+   `history`**（`motion_queuing.py` 会把已处理 move 移到 history）。
+3. 姿态某轴当前段不转时采用**模态保持**（取该轴最后完成角），不会在纯 XYZ 移动时把
+   姿态弹回全局值；未配置 `pose_axes` 时才回退到全局 `RSS6_POSE`，旧配置完全兼容。
 4. 改动只涉及 `rss6.py`、`kin_rss6.c`、`chelper/__init__.py` 的 CFFI 声明，**不改通用
    trapq/coord/itersolve**，也不改 `toolhead.py` 的多轴范数逻辑。
 
-**验证**：`tools/rss6_pose_traj_demo.py`（10 项全过）验证 `G1 X10 Y20 A5` 姿态连续、
-IK 可达、电机角连续、IK→FK 闭合；`tools/check_c_syntax.py` 用 pycparser 校验修改后的
-`kin_rss6.c` 语法通过。真实 gcc 编译与实机低速验证仍待树莓派完成。
+**验证**：`tools/rss6_pose_traj_demo.py`（10 项）验证轨迹链路；`tools/test_rss6_slerp.py`
+（35 项）验证四元数与 `rss_math` 的 `Rz·Ry·Rx` 逐元素一致、往返可逆、SLERP 测地线/角速度
+均匀/最短路径、端点闭合、IK 可达、trapq 分段 modal-hold 与进度对齐；`tools/check_c_syntax.py`
+用 pycparser 校验 `kin_rss6.c` 语法通过。真实 gcc 编译与实机低速验证仍待树莓派完成。
 
 **已知边界**：`G92/M114` 对虚拟姿态轴的语义尚未扩展；姿态轴与 XYZ 的量纲折算目前靠
 `pose_axis_max_rate` 限幅兜底；"最多三轴联动"仍是应用约定，core 不强制。

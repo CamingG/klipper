@@ -161,18 +161,28 @@ pose_axis_max_rate: 0       # 姿态轴最大角速度(度/s)，0=不限
 实现原理（改动仅限 3 个文件，不碰通用内核）：
 1. `rss6.py` 的 `RSS6PoseAxis` 是无物理电机的虚拟轴，注册为 `GCODE_AXIS`；G1 的 ABC 由
    toolhead 按与 XYZ 相同的时间基准写进各自的 trapq。
-2. `kin_rss6.c` 的 `calc_position()` 在每个 step 时刻 `m->print_time + move_time` 从这些 trapq
-   采样 roll/pitch/yaw（新增 `rss6_pose_sample()`，同时查 `moves` 和 `history`），代替全局姿态代入 IK。
+2. `kin_rss6.c` 的 `calc_position()` 在每个 step 时刻 `m->print_time + move_time` 采样姿态，
+   代替全局姿态代入 IK。采样走**四元数 SLERP**（2026-12-11 升级）：从三段姿态 trapq 当前
+   move 读出起止 RPY，转四元数做球面插值，再转回 RPY。进度 `u` 由梯形距离
+   `move_get_distance` 归一得出，与 XYZ 的速度曲线一致；同时查 `moves` 和 `history`。
+   相比早期欧拉角线性插值，SLERP 走最短路径、角速度均匀，多轴同时转姿态时不会忽快忽慢。
 3. 未配置 `pose_axes` 时 trapq 指针为 NULL，`calc_position` 回退到全局 `RSS6_POSE`，行为不变。
+4. 某姿态轴在当前段不转时采用**模态保持**（modal hold：取该轴最后完成角度），不会在纯 XYZ
+   移动时把姿态弹回全局值。四元数约定与 `rss_math.Sr = Rz(yaw)·Ry(pitch)·Rx(roll)` 逐元素一致。
 
 **注意**：姿态轴是度、XYZ 是 mm，N 维合成速度的准确标定依赖折算系数（虚拟半径），本期未做，
 姿态轴速度用 `pose_axis_max_rate` 单独限幅兜底。首次实机务必低速验证。
 
-验证：`tools/rss6_pose_traj_demo.py`（10 项：姿态连续、每点可达、杆长闭合、姿态确实影响电机角）。
+验证：
+- `tools/rss6_pose_traj_demo.py`（10 项：姿态连续、每点可达、杆长闭合、姿态确实影响电机角）。
+- `tools/test_rss6_slerp.py`（35 项：四元数矩阵与 `rss_math` 一致、往返可逆、SLERP 测地线/
+  角速度均匀/最短路径、端点闭合、IK 可达且电机角连续、trapq 分段 modal-hold 与进度对齐）。
 
 ## 10. 已知限制
 
 - 姿态联动的 N 维合成速度未做量纲折算；姿态轴靠 `pose_axis_max_rate`/拐角限幅，非严格 TCP 速度。
-- `asin` 分支固定，跨越奇异位形时可能出现角度跳变；`check_move()` 会拒绝不可达终点。
+- IK 的 `asin` 分支固定，跨越奇异位形时电机角可能出现分支跳变（姿态插值已改 SLERP，但这是
+  IK 解本身的分量，两者不同）；`check_move()` 会拒绝不可达终点。SLERP 走最短弧，跨 ±180°
+  姿态时比欧拉线性更稳，但仍需实机低速验证实际电机方向。
 - 未接平台端限位开关，`home()` 是虚拟回零。
 - C 文件尚未在本机 gcc 编译（Windows 无 gcc）；已通过 pycparser 语法校验（含新增函数）和与 Python 实现的一致性比对。首次在树莓派启动时请关注编译日志，尤其是 `rss6_stepper_set_pose_trapqs` 的符号解析。

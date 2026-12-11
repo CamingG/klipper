@@ -17,8 +17,9 @@ G1 XYA 姿态联动 —— 离线数学验证（C 实现的规格）
   4. 终点姿态 = 目标 A，终点位置 = 目标 XYZ
   5. 与固定姿态对照：联动时电机角明显不同（证明姿态真起了作用）
 
-这就是 C 层 rss6_stepper_calc_position 要复现的行为：
-  从姿态 trapq 按 move_get_coord 采 roll/pitch/yaw，代替全局 pose 代入 IK。
+本 demo 用欧拉角线性插值即可验证轨迹链路正确性；C 层实现已升级为
+四元数 SLERP（见 tools/test_rss6_slerp.py），端点与进度 u 一致，故本
+demo 的端点/闭合结论对 SLERP 同样成立。
 """
 
 import math
@@ -165,6 +166,9 @@ print("\n" + "=" * 64)
 print("PASS=%d  FAIL=%d" % (PASS, FAIL))
 print("=" * 64)
 print("\nC 实现规格：rss6_stepper_calc_position 在每个 step 时刻 t")
-print("  roll/pitch/yaw = move_get_coord(pose_trapq, t - tq.print_time)")
-print("  代替全局 rs->roll/pitch/yaw，代入现有 IK 公式（其余不变）。")
+print("  姿态三轴经四元数 SLERP 插值（见 tools/test_rss6_slerp.py）：")
+print("  start/end rpy = 姿态 trapq 当前段的起点/终点角")
+print("  u = move_get_distance(m, t-m.print_time) / total   (梯形进度)")
+print("  (roll,pitch,yaw) = quat_to_rpy(slerp(quat(start), quat(end), u))")
+print("  代替旧的欧拉角线性采样，代入现有 IK 公式（其余不变）。")
 sys.exit(1 if FAIL else 0)

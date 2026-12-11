@@ -38,42 +38,192 @@ struct rss6_stepper {
     double plat_height;   // Hz
 };
 
-// Sample a pose trapq at absolute print time `print_time`.  The pose trapq is
-// written by the virtual A/B/C axes with the same print_time base as the main
-// XYZ trapq, so the active move is the one covering this instant.  Moves that
-// have been processed may live in either `moves` or `history` (see
-// motion_queuing.py finalize), so both lists are searched.  Returns `fallback`
-// if no move covers the instant (e.g. pose axis idle) so the caller keeps its
-// last pose.
-static double
-rss6_pose_sample(struct trapq *tq, double print_time, double fallback)
+// ---------------------------------------------------------------------------
+// Quaternion attitude interpolation (SLERP).
+//
+// The A/B/C virtual axes store roll/pitch/yaw as LINEAR trapq coordinates, so
+// plain move_get_coord() gives Euler-linear interpolation.  That path is not
+// geodesic: combined rotations speed up/slow down and take a non-shortest
+// route.  We instead read the segment endpoints from the trapq and SLERP the
+// two endpoint attitudes, which keeps a constant rotation rate on the sphere.
+//
+// Quaternion convention (Hamilton, w+x+y+z) matches Sr=Rz(yaw)Ry(pitch)Rx(roll)
+// from rss_math.py.  Verified element-by-element by tools/test_rss6_slerp.py.
+// ---------------------------------------------------------------------------
+
+struct rss6_quat { double w, x, y, z; };
+
+// Euler angles (radians) -> quaternion, ZYX order = Rz(yaw)Ry(pitch)Rx(roll).
+static struct rss6_quat
+rss6_quat_from_rpy(double roll, double pitch, double yaw)
+{
+    double cr = cos(roll * .5), sr = sin(roll * .5);
+    double cp = cos(pitch * .5), sp = sin(pitch * .5);
+    double cy = cos(yaw * .5), sy = sin(yaw * .5);
+    struct rss6_quat q;
+    q.w = cr*cp*cy + sr*sp*sy;
+    q.x = sr*cp*cy - cr*sp*sy;
+    q.y = cr*sp*cy + sr*cp*sy;
+    q.z = cr*cp*sy - sr*sp*cy;
+    return q;
+}
+
+// Quaternion -> Euler (radians), inverse of rss6_quat_from_rpy (ZYX).
+static void
+rss6_quat_to_rpy(struct rss6_quat q, double *roll, double *pitch, double *yaw)
+{
+    double sinr_cosp = 2. * (q.w*q.x + q.y*q.z);
+    double cosr_cosp = 1. - 2. * (q.x*q.x + q.y*q.y);
+    *roll = atan2(sinr_cosp, cosr_cosp);
+    double sinp = 2. * (q.w*q.y - q.z*q.x);
+    if (sinp > 1.) sinp = 1.;
+    if (sinp < -1.) sinp = -1.;
+    *pitch = asin(sinp);
+    double siny_cosp = 2. * (q.w*q.z + q.x*q.y);
+    double cosy_cosp = 1. - 2. * (q.y*q.y + q.z*q.z);
+    *yaw = atan2(siny_cosp, cosy_cosp);
+}
+
+// Spherical linear interpolation between qa and qb at fraction t in [0,1].
+// Takes the shortest path (negates qb when qa.qb<0) and normalizes the result.
+static struct rss6_quat
+rss6_quat_slerp(struct rss6_quat qa, struct rss6_quat qb, double t)
+{
+    double dot = qa.w*qb.w + qa.x*qb.x + qa.y*qb.y + qa.z*qb.z;
+    if (dot < 0.) {
+        qb.w = -qb.w; qb.x = -qb.x; qb.y = -qb.y; qb.z = -qb.z;
+        dot = -dot;
+    }
+    double wa, wb;
+    if (dot > .9995) {
+        wa = 1. - t;
+        wb = t;
+    } else {
+        double theta = acos(dot);
+        double st = sin(theta);
+        wa = sin((1. - t) * theta) / st;
+        wb = sin(t * theta) / st;
+    }
+    struct rss6_quat q;
+    q.w = wa*qa.w + wb*qb.w;
+    q.x = wa*qa.x + wb*qb.x;
+    q.y = wa*qa.y + wb*qb.y;
+    q.z = wa*qa.z + wb*qb.z;
+    double norm = sqrt(q.w*q.w + q.x*q.x + q.y*q.y + q.z*q.z);
+    if (norm > 1e-12) {
+        q.w /= norm; q.x /= norm; q.y /= norm; q.z /= norm;
+    }
+    return q;
+}
+
+// Inspect one pose trapq at absolute time `print_time`.  Searches both the
+// active `moves` list and `history` (processed moves are moved there by
+// motion_queuing.py).  Return codes:
+//   2 - a move covers this instant: fills segment start/end angles and the
+//        normalized distance progress u in [0,1] (used to drive the slerp).
+//   1 - no covering move, but a completed move exists: axis is idle here, so
+//        start=end=that move's final angle (modal hold, do NOT fall back to
+//        the global RSS6_POSE - that would snap the attitude back on a pure
+//        XYZ move that does not touch this attitude axis).
+//   0 - no move at all: caller uses its fallback pose.
+static int
+rss6_pose_segment(struct trapq *tq, double print_time,
+                  double *start, double *end, double *u)
 {
     if (tq == NULL)
-        return fallback;
+        return 0;
     struct move *m;
-    // Moves in `moves` are ordered oldest->newest; find the one covering t.
+    struct move *covering = NULL;
+    struct move *last_done = NULL;
+    double last_done_end = 0.;
     list_for_each_entry(m, &tq->moves, node) {
         if (m->move_t <= 0.)
-            continue;             // sentinel
-        double mt = print_time - m->print_time;
-        if (mt < 0.)
-            break;                // future move
-        if (mt <= m->move_t)
-            return move_get_coord(m, mt).x;
-    }
-    // Processed moves live in `history` (also ordered).  Pick the covering
-    // one; if several overlap, the last covering move is the most recent.
-    double result = fallback;
-    list_for_each_entry(m, &tq->history, node) {
-        if (m->move_t <= 0.)
             continue;
         double mt = print_time - m->print_time;
-        if (mt < 0.)
-            continue;
-        if (mt <= m->move_t)
-            result = move_get_coord(m, mt).x;
+        double total = move_get_distance(m, m->move_t);
+        double mend = m->start_pos.x + m->axes_r.x * total;
+        if (mt >= 0. && mt < m->move_t) {
+            covering = m;             // active segment
+        } else if (mt >= m->move_t) {
+            last_done = m;            // finished (ordered -> latest wins)
+            last_done_end = mend;
+        }
     }
-    return result;
+    if (covering == NULL) {
+        list_for_each_entry(m, &tq->history, node) {
+            if (m->move_t <= 0.)
+                continue;
+            double mt = print_time - m->print_time;
+            double total = move_get_distance(m, m->move_t);
+            double mend = m->start_pos.x + m->axes_r.x * total;
+            if (mt >= 0. && mt < m->move_t) {
+                covering = m;         // last covering history move is newest
+            } else if (mt >= m->move_t) {
+                last_done = m;
+                last_done_end = mend;
+            }
+        }
+    }
+    if (covering != NULL) {
+        double mt = print_time - covering->print_time;
+        double total = move_get_distance(covering, covering->move_t);
+        *start = covering->start_pos.x;
+        *end = covering->start_pos.x + covering->axes_r.x * total;
+        *u = (total > 0.) ? move_get_distance(covering, mt) / total : 1.;
+        if (*u < 0.) *u = 0.;
+        if (*u > 1.) *u = 1.;
+        return 2;
+    }
+    if (last_done != NULL) {
+        *start = *end = last_done_end;
+        *u = 1.;
+        return 1;
+    }
+    return 0;
+}
+
+// Sample the three attitude axes at absolute time and return the interpolated
+// RPY via quaternion SLERP.  All three axes share the main-move time base, so
+// a single progress u (from an axis currently inside a segment) drives the
+// slerp; idle axes have start==end and are unaffected by that u.
+static void
+rss6_pose_slerp(struct rss6_stepper *rs, double abs_time,
+                double *roll, double *pitch, double *yaw)
+{
+    double fallback[3] = { rs->roll, rs->pitch, rs->yaw };
+    double start[3], end[3];
+    int state[3];
+    double u = 0.;
+    int any = 0;
+    int i;
+    for (i = 0; i < 3; i++) {
+        state[i] = rss6_pose_segment(rs->pose_tq[i], abs_time,
+                                     &start[i], &end[i], &u);
+        if (state[i])
+            any = 1;
+    }
+    if (!any)
+        return;  // caller keeps its fallback pose
+    // Progress must come from an axis actually moving in this segment (state
+    // 2).  An idle axis returns u=1 with start==end, which would freeze the
+    // slerp at the endpoint if picked first.
+    for (i = 0; i < 3; i++) {
+        double su, ss, se;
+        if (rss6_pose_segment(rs->pose_tq[i], abs_time, &ss, &se, &su) == 2) {
+            u = su;
+            break;
+        }
+    }
+    double r0 = state[0] ? start[0] : fallback[0];
+    double p0 = state[1] ? start[1] : fallback[1];
+    double y0 = state[2] ? start[2] : fallback[2];
+    double r1 = state[0] ? end[0] : fallback[0];
+    double p1 = state[1] ? end[1] : fallback[1];
+    double y1 = state[2] ? end[2] : fallback[2];
+    struct rss6_quat q0 = rss6_quat_from_rpy(r0, p0, y0);
+    struct rss6_quat q1 = rss6_quat_from_rpy(r1, p1, y1);
+    struct rss6_quat q = rss6_quat_slerp(q0, q1, u);
+    rss6_quat_to_rpy(q, roll, pitch, yaw);
 }
 
 // Apply Sr = Rz(yaw)*Ry(pitch)*Rx(roll) to vector v, write to out.
@@ -116,10 +266,11 @@ rss6_stepper_calc_position(struct stepper_kinematics *sk, struct move *m,
     double roll = rs->roll, pitch = rs->pitch, yaw = rs->yaw;
     if (rs->pose_tq[0] != NULL || rs->pose_tq[1] != NULL
         || rs->pose_tq[2] != NULL) {
+        // Interpolate attitude along the segment with quaternion SLERP so the
+        // rotation follows a constant-rate geodesic (Euler-linear is neither
+        // uniform nor shortest-path for combined RPY moves).
         double abs_time = m->print_time + move_time;
-        roll = rss6_pose_sample(rs->pose_tq[0], abs_time, roll);
-        pitch = rss6_pose_sample(rs->pose_tq[1], abs_time, pitch);
-        yaw = rss6_pose_sample(rs->pose_tq[2], abs_time, yaw);
+        rss6_pose_slerp(rs, abs_time, &roll, &pitch, &yaw);
     }
     double s0i = rs->base_angle;
     double cs = cos(s0i), ss = sin(s0i);
