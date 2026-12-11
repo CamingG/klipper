@@ -157,13 +157,21 @@ class RSS6Kinematics:
         self.home_position = tuple(
             gcfg.getfloat('home_' + a, default)
             for a, default in zip('xyz', (0., 0., 300.)))
-        # Speed (mm/s) used by G28 to physically drive back to home pose.
+        # Speed (mm/s) used by the software G28 to drive back to home pose.
         self.home_speed = gcfg.getfloat('home_speed', 30., above=0.)
-        # When G28 is issued while already at the home pose, the move to
-        # home would have zero length and generate no steps (the operator
-        # sees "motors did not move").  Nudge this far off the home pose
-        # and drive back so every G28 produces a visible homing cycle.
-        self.home_nudge = gcfg.getfloat('home_nudge', 20., above=0.)
+        # Hardware endstop homing (enabled with 'endstop_homing: True'):
+        #   homing_start_*  : the cartesian pose the planner assumes at the
+        #                     start of the search (forcepos).  Set this near
+        #                     the switches so IK stays reachable.
+        #   homing_target_* : the pose to search toward, beyond the switches.
+        #                     Six joint endstops trigger along this path, then
+        #                     Klipper retracts and does a second slow search.
+        # Both are calibrated after the switches are physically mounted.
+        def _pose(prefix, default):
+            return tuple(gcfg.getfloat(prefix + a, d)
+                         for a, d in zip('xyzabc', default))
+        self.homing_start = _pose('homing_start_', (0., 0., 300., 0., 0., 0.))
+        self.homing_target = _pose('homing_target_', (0., 0., 250., 0., 0., 0.))
         self.need_home = True
         self.min_z = gcfg.getfloat('min_z', 150.)
         self.max_z = gcfg.getfloat('max_z', 400., minval=self.min_z)
@@ -174,8 +182,18 @@ class RSS6Kinematics:
 
         # Setup the six shoulder steppers.  rotation_distance is in radians
         # per motor revolution for these axes (2*pi for a direct drive).
+        #
+        # Each stepper is wrapped in a single-stepper rail so it can carry an
+        # endstop for hardware homing.  The rail is built from the same
+        # [stepper_rss6_X] section (which may contain endstop_pin); when no
+        # endstop_pin is present the rail still works for M119-style probing
+        # but home() falls back to the software home pose.
         self.steppers = []
         self.sks = []
+        self.rails = []
+        self.endstops = []  # list of (mcu_endstop, name) or None per leg
+        self._endstop_names = []
+        homing_enabled = gcfg.getboolean('endstop_homing', False)
         ffi_main, self.ffi_lib = chelper.get_ffi()
         for i, name in enumerate(LEG_NAMES):
             sconfig = config.getsection('stepper_rss6_' + name)
@@ -189,6 +207,24 @@ class RSS6Kinematics:
             s.set_trapq(toolhead.get_trapq())
             self.steppers.append(s)
             self.sks.append(s.get_stepper_kinematics())
+            # Build a rail around this same stepper for endstop homing.  The
+            # rail only reads pin/homing settings; it reuses our stepper so
+            # the IK itersolve and G1 motion path stay untouched.
+            if sconfig.get('endstop_pin', None) is not None:
+                rail = stepper.GenericPrinterRail(
+                    sconfig, need_position_minmax=False,
+                    default_position_endstop=0.)
+                rail.add_stepper(s)
+                self.rails.append(rail)
+                es_list = rail.get_endstops()
+                self.endstops.append(es_list[0] if es_list else None)
+                self._endstop_names.append(es_list[0][1] if es_list else None)
+            else:
+                self.rails.append(None)
+                self.endstops.append(None)
+                self._endstop_names.append(None)
+        self.homing_enabled = homing_enabled and all(
+            r is not None for r in self.rails)
         # Optional virtual attitude axes (A/B/C -> roll/pitch/yaw).  When
         # enabled, G1 A/B/C values are interpolated by the toolhead into these
         # axes' trapqs; the six itersolvers sample them per step (see C code).
@@ -230,6 +266,8 @@ class RSS6Kinematics:
                                desc=self.cmd_RSS_STATUS_help)
         gcode.register_command('RSS_CALC', self.cmd_RSS_CALC,
                                desc=self.cmd_RSS_CALC_help)
+        gcode.register_command('RSS_ENDSTOPS', self.cmd_RSS_ENDSTOPS,
+                               desc=self.cmd_RSS_ENDSTOPS_help)
         # Expose rss6 as a printer object so web clients (webhooks
         # objects/query) can read structured live state without parsing
         # RSS_STATUS text.
@@ -265,19 +303,31 @@ class RSS6Kinematics:
             self.need_home = True
 
     def home(self, homing_state):
-        # 6-RSS has no platform endstops, so "home" is a known pose rather
-        # than a sensor-detected origin.  When the current position is a
-        # valid reachable pose (normal case: the platform has been moved
-        # since power-on) physically drive all six motors back to the
-        # configured home pose (XYZ=home_position, A/B/C=0) through the
-        # regular toolhead planner/IK, then declare the axes homed.
-        #
-        # On a cold start the toolhead coordinate is (0,0,0), which is below
-        # min_z and thus unreachable -- moving from there would drive the IK
-        # into asin() clamping and crash stepcompress.  In that case first
-        # declare the known home pose (no motion), then run the same visible
-        # nudge cycle used when already at home.
         homing_state.set_axes([0, 1, 2])
+        if self.homing_enabled:
+            # Hardware homing: six joint endstops searched simultaneously via
+            # the standard Klipper rail homing sequence (search -> retract ->
+            # second slow search -> FK back-solve of the platform pose).  The
+            # target "movepos" must be a pose beyond the switches along the
+            # homing direction; it is calibrated after the switches are
+            # physically installed and set in [rss6] homing_target_*.
+            # home_rails only understands the XYZ portion of the toolhead
+            # coord (extra axes A/B/C are handled separately by the pose
+            # trapqs), so pass 3-element positions here.
+            forcepos = list(self.homing_start[:3])
+            movepos = list(self.homing_target[:3])
+            homing_state.home_rails(self.rails, forcepos, movepos)
+            # FK-derived position is applied by home_rails via set_position().
+            for aid, ea_index in (('A', 4), ('B', 5), ('C', 6)):
+                pa = self.pose_axes.get(aid)
+                if pa is not None:
+                    pa.commanded_pos = self.toolhead.commanded_pos[ea_index]
+            self.need_home = False
+            self.printer.send_event("homing:home_axes", homing_state)
+            return
+        # Software home (no endstops configured): drive to the known home
+        # pose through IK.  Cold start (0,0,0) is below min_z and unreachable,
+        # so declare home there without moving to avoid IK asin saturation.
         cur = list(self.toolhead.get_position())
         goal = list(cur)
         goal[0] = self.home_position[0]
@@ -292,42 +342,14 @@ class RSS6Kinematics:
         need_move = any(abs(cur[i] - goal[i]) > 1e-6
                         for i in (0, 1, 2, 4, 5, 6))
         speed = min(self.toolhead.max_velocity, self.home_speed)
-        # Drive the six motors physically back to home.  The planner updates
-        # both the toolhead coordinate and each stepper's commanded angle to
-        # the home IK, so do NOT call set_position() afterwards: it would
-        # re-derive the stepper baselines while the pose trapq still sampled
-        # the old attitude, leaving wrong motor angles at rest.
         if not cur_reachable:
-            # Cold start: the toolhead coordinate is (0,0,0), below min_z,
-            # so an IK move from there would saturate asin() and crash
-            # stepcompress.  Declare the known home pose first (no motion),
-            # then fall through to the visible homing cycle below.
             self.toolhead.set_position(goal, homing_axes='xyz')
             for aid, ea_index in (('A', 4), ('B', 5), ('C', 6)):
                 if aid in self.pose_axes:
                     self.toolhead.commanded_pos[ea_index] = 0.
                     self.pose_axes[aid].commanded_pos = 0.
-        if cur_reachable and need_move:
+        elif need_move:
             self.toolhead.move(goal, speed)
-        else:
-            # Already at home (either originally or just declared above).
-            # A zero-length move generates no steps and the operator sees
-            # no homing action, so nudge off the home pose and drive back.
-            # This physically re-seats all six motors at the home IK while
-            # leaving the final commanded position unchanged.
-            nudge = list(goal)
-            room_up = self.max_z - 1. - goal[2]
-            room_down = goal[2] - (self.min_z + 1.)
-            if room_up > 0.:
-                nudge[2] = goal[2] + min(self.home_nudge, room_up)
-            elif room_down > 0.:
-                nudge[2] = goal[2] - min(self.home_nudge, room_down)
-            self.toolhead.move(nudge, speed)
-            self.toolhead.move(goal, speed)
-        # Mark axes homed and sync gcode_move's coordinate frame (the normal
-        # homing path does this via homing:home_axes, which our virtual home
-        # bypasses).  set_homed_position() omits homing_axes and would leave
-        # need_home set, so clear the flag explicitly.
         self.need_home = False
         self.printer.send_event("homing:home_axes", homing_state)
 
@@ -353,6 +375,11 @@ class RSS6Kinematics:
             pa = self.pose_axes.get(aid)
             pose_cmd[aid] = pa.commanded_pos if pa is not None else (
                 pose_global[('roll', 'pitch', 'yaw')[idx]])
+        # NOTE: endstop states are intentionally NOT reported here.  Calling
+        # MCU query_endstop() from get_status() runs during webhooks object
+        # polling and violates the reactor's pause rules ("reactor pause
+        # disabled"), which shuts the printer down.  Use the RSS_ENDSTOPS
+        # gcode command (or M119) to read switches instead.
         return {
             'homed_axes': '' if self.need_home else 'xyz',
             'axis_minimum': self.axes_min,
@@ -361,6 +388,7 @@ class RSS6Kinematics:
             'motor_angles': self._current_angles(degrees=True),
             'pose_axes': pose_cmd,
             'pose_axes_enabled': bool(self.pose_axes),
+            'endstops_enabled': any(es is not None for es in self.endstops),
         }
 
     # Helpers -------------------------------------------------------------
@@ -417,6 +445,30 @@ class RSS6Kinematics:
                 " ".join("%s=%.3f" % (n, a)
                          for n, a in zip(LEG_NAMES, angles)),
                 pose_axes or "(disabled)"))
+
+    cmd_RSS_ENDSTOPS_help = "Probe six joint endstops and motor angles (read-only)"
+    def cmd_RSS_ENDSTOPS(self, gcmd):
+        print_time = self.toolhead.get_last_move_time()
+        states = []
+        for i, es in enumerate(self.endstops):
+            if es is None:
+                states.append("none")
+            else:
+                try:
+                    states.append("TRIGGERED" if es[0].query_endstop(print_time)
+                                  else "open")
+                except (AttributeError, self.printer.command_error):
+                    states.append("notready")
+        angles = self._current_angles(degrees=True)
+        gcmd.respond_info(
+            "rss6 endstops: %s\n"
+            "motor angles (deg): %s\n"
+            "position=(%.3f, %.3f, %.3f)" % (
+                " ".join("%s:%s" % (n, st)
+                         for n, st in zip(LEG_NAMES, states)),
+                " ".join("%s=%.4f" % (n, a)
+                         for n, a in zip(LEG_NAMES, angles)),
+                *self.toolhead.get_position()[:3]))
 
     cmd_RSS_CALC_help = "Solve (without moving) six motor angles for X/Y/Z"
     def cmd_RSS_CALC(self, gcmd):

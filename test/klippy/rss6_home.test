@@ -1,0 +1,13 @@
+# Test case for rss6 six-endstop hardware homing.
+CONFIG rss6_home.cfg
+DICTIONARY atmega2560.dict
+
+G90
+G28
+RSS_STATUS
+G1 X10 Y20 F6000
+M400
+RSS_STATUS
+G1 X0 Y0 F6000
+M400
+RSS_STATUS
