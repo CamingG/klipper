@@ -12,6 +12,7 @@
 import math, logging
 import stepper, chelper
 from . import rss_math
+from . import rss6_homing
 
 LEG_NAMES = 'abcdef'
 
@@ -172,6 +173,27 @@ class RSS6Kinematics:
                          for a, d in zip('xyzabc', default))
         self.homing_start = _pose('homing_start_', (0., 0., 300., 0., 0., 0.))
         self.homing_target = _pose('homing_target_', (0., 0., 250., 0., 0., 0.))
+        # Joint-space independent homing parameters.  The six joints are
+        # searched one at a time toward their own endstop (see rss6_homing).
+        #   joint_home_speed : search speed in rad/s (joint rotation)
+        #   joint_home_travel: max search travel in degrees before error
+        #   joint_home_dir   : +1/-1 per leg; sign of the search direction
+        #   ref_pose_*       : the physical datum pose (P_ref) used to compute
+        #                      offset = mechanical_zero - IK(P_ref)
+        self.joint_homing = gcfg.getboolean('joint_homing', False)
+        self.joint_home_speed = gcfg.getfloat(
+            'joint_home_speed', 0.35, above=0.)
+        self.joint_home_travel = gcfg.getfloat(
+            'joint_home_travel', 90., above=0.)
+        dir_cfg = gcfg.get('joint_home_dir', '-1 -1 -1 -1 -1 -1')
+        dirs = tuple(float(v) for v in dir_cfg.replace(',', ' ').split())
+        if len(dirs) != 6 or any(d not in (-1., 1.) for d in dirs):
+            raise config.error("rss6: joint_home_dir needs 6 values of +1/-1")
+        self.joint_home_dir = dirs
+        self.ref_pose = _pose('ref_pose_', (0., 0., 300., 0., 0., 0.))
+        self.calib_offset = tuple(
+            gcfg.getfloat('calib_offset_' + a, 0.) for a in LEG_NAMES)
+        self.calib_valid = gcfg.getboolean('calib_valid', False)
         self.need_home = True
         self.min_z = gcfg.getfloat('min_z', 150.)
         self.max_z = gcfg.getfloat('max_z', 400., minval=self.min_z)
@@ -193,10 +215,12 @@ class RSS6Kinematics:
         self.rails = []
         self.endstops = []  # list of (mcu_endstop, name) or None per leg
         self._endstop_names = []
+        self._sconfigs = []  # stepper section wrappers (for joint homing)
         homing_enabled = gcfg.getboolean('endstop_homing', False)
         ffi_main, self.ffi_lib = chelper.get_ffi()
         for i, name in enumerate(LEG_NAMES):
             sconfig = config.getsection('stepper_rss6_' + name)
+            self._sconfigs.append(sconfig)
             s = stepper.PrinterStepper(sconfig)
             ax, ay, az = self.solver.A[i]
             s.setup_itersolve(
@@ -225,6 +249,11 @@ class RSS6Kinematics:
                 self._endstop_names.append(None)
         self.homing_enabled = homing_enabled and all(
             r is not None for r in self.rails)
+        # Joint-space homers: wrap each stepper as an independent cartesian
+        # axis.  Built lazily on first use so G1 motion path is untouched at
+        # startup.  motion_queuing is shared with the rest of Klipper.
+        self._homers = None
+        self._homing_active = False
         # Optional virtual attitude axes (A/B/C -> roll/pitch/yaw).  When
         # enabled, G1 A/B/C values are interpolated by the toolhead into these
         # axes' trapqs; the six itersolvers sample them per step (see C code).
@@ -268,6 +297,11 @@ class RSS6Kinematics:
                                desc=self.cmd_RSS_CALC_help)
         gcode.register_command('RSS_ENDSTOPS', self.cmd_RSS_ENDSTOPS,
                                desc=self.cmd_RSS_ENDSTOPS_help)
+        gcode.register_command('RSS_HOME_CALIBRATE',
+                               self.cmd_RSS_HOME_CALIBRATE,
+                               desc=self.cmd_RSS_HOME_CALIBRATE_help)
+        gcode.register_command('RSS_HOME_JOINTS', self.cmd_RSS_HOME_JOINTS,
+                               desc=self.cmd_RSS_HOME_JOINTS_help)
         # Expose rss6 as a printer object so web clients (webhooks
         # objects/query) can read structured live state without parsing
         # RSS_STATUS text.
@@ -276,6 +310,62 @@ class RSS6Kinematics:
             "rss6: initialized pose=(%.3f, %.3f, %.3f) "
             "home=(%.3f, %.3f, %.3f)", self.roll, self.pitch,
             self.yaw, *self.home_position)
+
+    # Joint-space homing helpers -----------------------------------------
+    def _build_homers(self):
+        if self._homers is not None:
+            return
+        mq = self.printer.lookup_object('motion_queuing')
+        homers = []
+        for i, name in enumerate(LEG_NAMES):
+            homers.append(rss6_homing.RSS6JointAxis(
+                self.printer, self._sconfigs[i], self.steppers[i],
+                self.rails[i], self.endstops[i], mq))
+        self._homers = homers
+
+    def _home_joints(self):
+        """Search each joint toward its endstop independently.
+
+        Returns the list of six mechanical-zero joint angles in radians.
+        All six steppers are switched into independent cartesian mode first;
+        each is then homed in turn.  A stepper not being homed stays at its
+        commanded position (its trapq has no move), so only one joint moves
+        at a time and the mechanism cannot fight itself.
+        """
+        self._build_homers()
+        homers = self._homers
+        self._homing_active = True
+        try:
+            for h in homers:
+                h.enter()
+        except Exception:
+            for h in homers:
+                h.leave()
+            self._homing_active = False
+            raise
+        zeros = [None] * 6
+        try:
+            travel = math.radians(self.joint_home_travel)
+            speed = self.joint_home_speed
+            accel = speed * 4.  # ramp within ~0.25s
+            for i, h in enumerate(homers):
+                cur = h.commanded_pos
+                target = cur + self.joint_home_dir[i] * travel
+                zeros[i] = h.do_homing_move(target, speed, accel)
+                logging.info("rss6: joint %s home trigger at %.6f rad",
+                             LEG_NAMES[i], zeros[i])
+        finally:
+            for h in homers:
+                h.leave()
+            self._homing_active = False
+        return zeros
+
+    def _pose_from_angles(self, angles_rad):
+        """FK: six joint angles (rad) -> platform pose (roll/pitch/yaw fixed)."""
+        angles_deg = [math.degrees(a) for a in angles_rad]
+        pos = self.solver.cartesian_from_angles(
+            angles_deg, self.roll, self.pitch, self.yaw, initial=self._last_pos)
+        return pos
 
     # Kinematics API ------------------------------------------------------
     def get_steppers(self):
@@ -305,23 +395,39 @@ class RSS6Kinematics:
     def home(self, homing_state):
         homing_state.set_axes([0, 1, 2])
         if self.homing_enabled:
-            # Hardware homing: six joint endstops searched simultaneously via
-            # the standard Klipper rail homing sequence (search -> retract ->
-            # second slow search -> FK back-solve of the platform pose).  The
-            # target "movepos" must be a pose beyond the switches along the
-            # homing direction; it is calibrated after the switches are
-            # physically installed and set in [rss6] homing_target_*.
-            # home_rails only understands the XYZ portion of the toolhead
-            # coord (extra axes A/B/C are handled separately by the pose
-            # trapqs), so pass 3-element positions here.
-            forcepos = list(self.homing_start[:3])
-            movepos = list(self.homing_target[:3])
-            homing_state.home_rails(self.rails, forcepos, movepos)
-            # FK-derived position is applied by home_rails via set_position().
-            for aid, ea_index in (('A', 4), ('B', 5), ('C', 6)):
-                pa = self.pose_axes.get(aid)
-                if pa is not None:
-                    pa.commanded_pos = self.toolhead.commanded_pos[ea_index]
+            if self.joint_homing:
+                # Joint-space independent homing: each motor searches toward
+                # its own endstop with IK disconnected.  This is the only way
+                # six switches at different joint angles can all trigger.
+                zeros = self._home_joints()
+                if self.calib_valid:
+                    # Subtract the stored mechanical-zero offset to express
+                    # each joint in the P_ref coordinate frame, then FK to
+                    # recover the platform pose.
+                    rel = [zeros[i] - self.calib_offset[i] for i in range(6)]
+                    pos = self._pose_from_angles(rel)
+                else:
+                    # No calibration yet: report zeros directly.  The pose
+                    # is still FK-derived from the physical joint angles.
+                    pos = self._pose_from_angles(zeros)
+                self.toolhead.set_position(list(pos[:3]) + [0., 0., 0.])
+                self._last_pos = list(pos[:3])
+                for aid, ea_index in (('A', 4), ('B', 5), ('C', 6)):
+                    pa = self.pose_axes.get(aid)
+                    if pa is not None:
+                        self.toolhead.commanded_pos[ea_index] = 0.
+                        pa.commanded_pos = 0.
+                logging.info("rss6: joint home pose=(%.3f %.3f %.3f) calib=%s",
+                             pos[0], pos[1], pos[2], self.calib_valid)
+            else:
+                # Legacy cartesian rail homing (kept for fallback only).
+                forcepos = list(self.homing_start[:3])
+                movepos = list(self.homing_target[:3])
+                homing_state.home_rails(self.rails, forcepos, movepos)
+                for aid, ea_index in (('A', 4), ('B', 5), ('C', 6)):
+                    pa = self.pose_axes.get(aid)
+                    if pa is not None:
+                        pa.commanded_pos = self.toolhead.commanded_pos[ea_index]
             self.need_home = False
             self.printer.send_event("homing:home_axes", homing_state)
             return
@@ -389,6 +495,10 @@ class RSS6Kinematics:
             'pose_axes': pose_cmd,
             'pose_axes_enabled': bool(self.pose_axes),
             'endstops_enabled': any(es is not None for es in self.endstops),
+            'joint_homing': self.joint_homing and self.homing_enabled,
+            'calib_valid': self.calib_valid,
+            'ref_pose': list(self.ref_pose),
+            'calib_offset': [math.degrees(o) for o in self.calib_offset],
         }
 
     # Helpers -------------------------------------------------------------
@@ -469,6 +579,55 @@ class RSS6Kinematics:
                 " ".join("%s=%.4f" % (n, a)
                          for n, a in zip(LEG_NAMES, angles)),
                 *self.toolhead.get_position()[:3]))
+
+    cmd_RSS_HOME_JOINTS_help = ("Home six joints independently to endstops "
+                                "(report mechanical zeros, no pose change)")
+    def cmd_RSS_HOME_JOINTS(self, gcmd):
+        # Diagnostic: run the joint-space search and just report the raw
+        # mechanical-zero angles without applying any calibration.
+        if not self.homing_enabled:
+            raise gcmd.error("rss6: endstop_homing is not enabled")
+        zeros = self._home_joints()
+        gcmd.respond_info(
+            "rss6 joint mechanical zeros (deg): %s\n"
+            "pose from angles: %s" % (
+                " ".join("%s=%.4f" % (n, math.degrees(z))
+                         for n, z in zip(LEG_NAMES, zeros)),
+                ["%.3f" % v for v in self._pose_from_angles(zeros)[:3]]))
+
+    cmd_RSS_HOME_CALIBRATE_help = ("Calibrate joint endstop offsets at the "
+                                   "physical datum pose P_ref")
+    def cmd_RSS_HOME_CALIBRATE(self, gcmd):
+        # Prerequisite: motors were power-cycled and the platform was placed
+        # at the physical datum (挡块) before running this command.
+        if not self.homing_enabled:
+            raise gcmd.error("rss6: endstop_homing is not enabled")
+        # 1) Software pose = P_ref.  Compute theoretical joint angles there.
+        rx, ry, rz, rr, rp, rw = self.ref_pose
+        ok, ideal_deg = self.solver.motor_angles(
+            rr, rp, rw, rx, ry, rz, degrees=True)
+        if not ok:
+            raise gcmd.error("rss6: P_ref pose is unreachable")
+        ideal_rad = [math.radians(a) for a in ideal_deg]
+        # 2) Home each joint to its physical endstop.
+        zeros = self._home_joints()
+        # 3) offset = mechanical_zero - IK(P_ref)
+        offsets = [zeros[i] - ideal_rad[i] for i in range(6)]
+        # 4) Report values to paste into [rss6].
+        gcmd.respond_info(
+            "rss6 calibration at P_ref=(%.1f %.1f %.1f %.1f %.1f %.1f)\n"
+            "IK(P_ref) angles (deg): %s\n"
+            "mechanical zeros (deg): %s\n"
+            "--- paste into [rss6] ---\n"
+            "calib_valid: True\n"
+            "%s" % (
+                rx, ry, rz, rr, rp, rw,
+                " ".join("%s=%.4f" % (n, a)
+                         for n, a in zip(LEG_NAMES, ideal_deg)),
+                " ".join("%s=%.4f" % (n, math.degrees(z))
+                         for n, z in zip(LEG_NAMES, zeros)),
+                "\n".join("calib_offset_%s: %.6f" % (n, o)
+                          for n, o in zip(LEG_NAMES, offsets))))
 
     cmd_RSS_CALC_help = "Solve (without moving) six motor angles for X/Y/Z"
     def cmd_RSS_CALC(self, gcmd):

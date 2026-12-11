@@ -1,0 +1,9 @@
+# Test case for rss6 joint-space independent homing.
+CONFIG rss6_jhome.cfg
+DICTIONARY atmega2560.dict
+
+G90
+G28
+RSS_STATUS
+RSS_HOME_JOINTS
+RSS_STATUS
