@@ -159,6 +159,11 @@ class RSS6Kinematics:
             for a, default in zip('xyz', (0., 0., 300.)))
         # Speed (mm/s) used by G28 to physically drive back to home pose.
         self.home_speed = gcfg.getfloat('home_speed', 30., above=0.)
+        # When G28 is issued while already at the home pose, the move to
+        # home would have zero length and generate no steps (the operator
+        # sees "motors did not move").  Nudge this far off the home pose
+        # and drive back so every G28 produces a visible homing cycle.
+        self.home_nudge = gcfg.getfloat('home_nudge', 20., above=0.)
         self.need_home = True
         self.min_z = gcfg.getfloat('min_z', 150.)
         self.max_z = gcfg.getfloat('max_z', 400., minval=self.min_z)
@@ -269,8 +274,9 @@ class RSS6Kinematics:
         #
         # On a cold start the toolhead coordinate is (0,0,0), which is below
         # min_z and thus unreachable -- moving from there would drive the IK
-        # into asin() clamping and crash stepcompress.  In that case only
-        # declare home (the operator must park the platform manually).
+        # into asin() clamping and crash stepcompress.  In that case first
+        # declare the known home pose (no motion), then run the same visible
+        # nudge cycle used when already at home.
         homing_state.set_axes([0, 1, 2])
         cur = list(self.toolhead.get_position())
         goal = list(cur)
@@ -285,23 +291,39 @@ class RSS6Kinematics:
                          and abs(cur[1]) <= self.max_xy)
         need_move = any(abs(cur[i] - goal[i]) > 1e-6
                         for i in (0, 1, 2, 4, 5, 6))
-        if cur_reachable and need_move:
-            # Drive the six motors physically back to home.  The planner
-            # updates both the toolhead coordinate and each stepper's
-            # commanded angle to the home IK, so do NOT call set_position()
-            # afterwards: it would re-derive the stepper baselines while the
-            # pose trapq still sampled the old attitude, leaving wrong motor
-            # angles at rest.
-            speed = min(self.toolhead.max_velocity, self.home_speed)
-            self.toolhead.move(goal, speed)
-        else:
-            # Cold start: the toolhead coordinate is not a reachable pose,
-            # so only declare home (no motion) as in the original design.
+        speed = min(self.toolhead.max_velocity, self.home_speed)
+        # Drive the six motors physically back to home.  The planner updates
+        # both the toolhead coordinate and each stepper's commanded angle to
+        # the home IK, so do NOT call set_position() afterwards: it would
+        # re-derive the stepper baselines while the pose trapq still sampled
+        # the old attitude, leaving wrong motor angles at rest.
+        if not cur_reachable:
+            # Cold start: the toolhead coordinate is (0,0,0), below min_z,
+            # so an IK move from there would saturate asin() and crash
+            # stepcompress.  Declare the known home pose first (no motion),
+            # then fall through to the visible homing cycle below.
             self.toolhead.set_position(goal, homing_axes='xyz')
             for aid, ea_index in (('A', 4), ('B', 5), ('C', 6)):
                 if aid in self.pose_axes:
                     self.toolhead.commanded_pos[ea_index] = 0.
                     self.pose_axes[aid].commanded_pos = 0.
+        if cur_reachable and need_move:
+            self.toolhead.move(goal, speed)
+        else:
+            # Already at home (either originally or just declared above).
+            # A zero-length move generates no steps and the operator sees
+            # no homing action, so nudge off the home pose and drive back.
+            # This physically re-seats all six motors at the home IK while
+            # leaving the final commanded position unchanged.
+            nudge = list(goal)
+            room_up = self.max_z - 1. - goal[2]
+            room_down = goal[2] - (self.min_z + 1.)
+            if room_up > 0.:
+                nudge[2] = goal[2] + min(self.home_nudge, room_up)
+            elif room_down > 0.:
+                nudge[2] = goal[2] - min(self.home_nudge, room_down)
+            self.toolhead.move(nudge, speed)
+            self.toolhead.move(goal, speed)
         # Mark axes homed and sync gcode_move's coordinate frame (the normal
         # homing path does this via homing:home_axes, which our virtual home
         # bypasses).  set_homed_position() omits homing_axes and would leave
