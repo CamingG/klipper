@@ -157,6 +157,8 @@ class RSS6Kinematics:
         self.home_position = tuple(
             gcfg.getfloat('home_' + a, default)
             for a, default in zip('xyz', (0., 0., 300.)))
+        # Speed (mm/s) used by G28 to physically drive back to home pose.
+        self.home_speed = gcfg.getfloat('home_speed', 30., above=0.)
         self.need_home = True
         self.min_z = gcfg.getfloat('min_z', 150.)
         self.max_z = gcfg.getfloat('max_z', 400., minval=self.min_z)
@@ -258,10 +260,54 @@ class RSS6Kinematics:
             self.need_home = True
 
     def home(self, homing_state):
-        # Virtual home: declare the configured pose as home.  Move the
-        # platform there manually (or with G1) before homing.
+        # 6-RSS has no platform endstops, so "home" is a known pose rather
+        # than a sensor-detected origin.  When the current position is a
+        # valid reachable pose (normal case: the platform has been moved
+        # since power-on) physically drive all six motors back to the
+        # configured home pose (XYZ=home_position, A/B/C=0) through the
+        # regular toolhead planner/IK, then declare the axes homed.
+        #
+        # On a cold start the toolhead coordinate is (0,0,0), which is below
+        # min_z and thus unreachable -- moving from there would drive the IK
+        # into asin() clamping and crash stepcompress.  In that case only
+        # declare home (the operator must park the platform manually).
         homing_state.set_axes([0, 1, 2])
-        homing_state.set_homed_position(self.home_position)
+        cur = list(self.toolhead.get_position())
+        goal = list(cur)
+        goal[0] = self.home_position[0]
+        goal[1] = self.home_position[1]
+        goal[2] = self.home_position[2]
+        for aid, ea_index in (('A', 4), ('B', 5), ('C', 6)):
+            if aid in self.pose_axes:
+                goal[ea_index] = 0.
+        cur_reachable = (self.min_z <= cur[2] <= self.max_z
+                         and abs(cur[0]) <= self.max_xy
+                         and abs(cur[1]) <= self.max_xy)
+        need_move = any(abs(cur[i] - goal[i]) > 1e-6
+                        for i in (0, 1, 2, 4, 5, 6))
+        if cur_reachable and need_move:
+            # Drive the six motors physically back to home.  The planner
+            # updates both the toolhead coordinate and each stepper's
+            # commanded angle to the home IK, so do NOT call set_position()
+            # afterwards: it would re-derive the stepper baselines while the
+            # pose trapq still sampled the old attitude, leaving wrong motor
+            # angles at rest.
+            speed = min(self.toolhead.max_velocity, self.home_speed)
+            self.toolhead.move(goal, speed)
+        else:
+            # Cold start: the toolhead coordinate is not a reachable pose,
+            # so only declare home (no motion) as in the original design.
+            self.toolhead.set_position(goal, homing_axes='xyz')
+            for aid, ea_index in (('A', 4), ('B', 5), ('C', 6)):
+                if aid in self.pose_axes:
+                    self.toolhead.commanded_pos[ea_index] = 0.
+                    self.pose_axes[aid].commanded_pos = 0.
+        # Mark axes homed and sync gcode_move's coordinate frame (the normal
+        # homing path does this via homing:home_axes, which our virtual home
+        # bypasses).  set_homed_position() omits homing_axes and would leave
+        # need_home set, so clear the flag explicitly.
+        self.need_home = False
+        self.printer.send_event("homing:home_axes", homing_state)
 
     def check_move(self, move):
         if not move.is_kinematic_move:
