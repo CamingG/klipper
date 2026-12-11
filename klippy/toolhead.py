@@ -288,7 +288,8 @@ class ToolHead:
                         move.axes_r[0], move.axes_r[1], move.axes_r[2],
                         move.start_v, move.cruise_v, move.accel)
                 for e_index, ea in enumerate(self.extra_axes):
-                    if move.axes_d[e_index + 3]:
+                    if (move.axes_d[e_index + 3]
+                        or getattr(ea, 'always_process_move', False)):
                         ea.process_move(next_move_time, move, e_index + 3)
                 next_move_time = (next_move_time + move.accel_t
                                   + move.cruise_t + move.decel_t)

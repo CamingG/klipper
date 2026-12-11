@@ -11,13 +11,13 @@
 //
 // This file may be distributed under the terms of the GNU GPLv3 license.
 
-#include <math.h> // sin, cos, sqrt, asin, atan2
+#include <math.h> // sin, cos, sqrt, asin, atan, copysign
 #include <stddef.h> // offsetof
 #include <stdlib.h> // malloc
 #include <string.h> // memset
 #include "compiler.h" // __visible
 #include "itersolve.h" // struct stepper_kinematics
-#include "trapq.h" // move_get_coord
+#include "trapq.h" // move_get_coord, move_get_distance
 
 #define RSS6_DEG2RAD 0.017453292519943295
 
@@ -43,11 +43,18 @@ struct rss6_stepper {
 // ---------------------------------------------------------------------------
 // Quaternion attitude interpolation (SLERP).
 //
-// The A/B/C virtual axes store roll/pitch/yaw as LINEAR trapq coordinates, so
-// plain move_get_coord() gives Euler-linear interpolation.  That path is not
-// geodesic: combined rotations speed up/slow down and take a non-shortest
-// route.  We instead read the segment endpoints from the trapq and SLERP the
-// two endpoint attitudes, which keeps a constant rotation rate on the sphere.
+// The three A/B/C pose trapqs now each carry a segment for EVERY move, with
+// identical print_time and duration (see RSS6PoseAxis.always_process_move in
+// rss6.py).  Unchanged axes get a zero-distance "hold" segment.  Because all
+// three queues share the same time windows, their normalized progress u is
+// identical and it is safe to drive one quaternion SLERP from it.
+//
+// This removes the previous failure mode: when an axis was left unchanged by
+// a G1 (eg. G1 A5 B3 C-2 keeps A=5), toolhead.py simply never called
+// process_move() for that axis, leaving a stale segment in its trapq while
+// the other two axes used a new one.  The u values desynced, jumped 1 -> 0 at
+// a step boundary, the IK motor angles oscillated and stepcompress aborted
+// with "Invalid sequence".
 //
 // Quaternion convention (Hamilton, w+x+y+z) matches Sr=Rz(yaw)Ry(pitch)Rx(roll)
 // from rss_math.py.  Verified element-by-element by tools/test_rss6_slerp.py.
@@ -130,7 +137,7 @@ rss6_quat_slerp(struct rss6_quat qa, struct rss6_quat qb, double t)
 //   0 - no move at all: caller uses its fallback pose.
 static int
 rss6_pose_segment(struct trapq *tq, double print_time,
-                  double *start, double *end, double *u)
+                  double *start, double *end, double *u, double *value)
 {
     if (tq == NULL)
         return 0;
@@ -185,60 +192,73 @@ rss6_pose_segment(struct trapq *tq, double print_time,
         *u = (fabs(total) > 0.) ? move_get_distance(covering, mt) / total : 1.;
         if (*u < 0.) *u = 0.;
         if (*u > 1.) *u = 1.;
+        if (value != NULL)
+            *value = move_get_coord(covering, mt).x;
         return 2;
     }
     if (last_done != NULL) {
         *start = *end = last_done_end;
         *u = 1.;
+        if (value != NULL)
+            *value = last_done_end;
         return 1;
     }
     return 0;
 }
 
-// Sample the three attitude axes at absolute time and return the interpolated
-// RPY via quaternion SLERP.  All three axes share the main-move time base, so
-// a single progress u (from an axis currently inside a segment) drives the
-// slerp; idle axes have start==end and are unaffected by that u.
+// Sample the three attitude axes at absolute time and return the RPY pose.
+//
+// With always_process_move enabled in rss6.py, each axis has a segment for
+// every move (zero-distance for an unchanged axis), so when all three axes
+// are enabled every pose_segment() returns state 2 over the same time window
+// and their u values are identical.  We then run a single quaternion SLERP
+// between the segment endpoints (great-circle, uniform rate).  The fallback
+// branch handles the case where some axes are disabled: per-axis continuous
+// coordinate sampling is piecewise-linear and never jumps.
 static void
 rss6_pose_slerp(struct rss6_stepper *rs, double abs_time,
                 double *roll, double *pitch, double *yaw)
 {
     double fallback[3] = { rs->roll, rs->pitch, rs->yaw };
-    double start[3], end[3];
+    double st[3], en[3], val[3], u[3] = {-1., -1., -1.};
     int state[3];
-    double u = 0.;
-    int any = 0;
     int i;
     for (i = 0; i < 3; i++) {
+        st[i] = en[i] = val[i] = fallback[i] / RSS6_DEG2RAD;
         state[i] = rss6_pose_segment(rs->pose_tq[i], abs_time,
-                                     &start[i], &end[i], &u);
-        if (state[i])
-            any = 1;
+                                     &st[i], &en[i], &u[i], &val[i]);
     }
+    if (state[0] == 2 && state[1] == 2 && state[2] == 2) {
+        // All three axes mid-segment with a shared, identical time window.
+        // Hold segments (zero distance) report u=1; pick the progress from
+        // an axis that actually moves this segment.  If every axis is a
+        // hold the whole pose is constant, so u=1 is correct.
+        double progress = 1.;
+        for (i = 0; i < 3; i++) {
+            if (u[i] >= 0. && fabs(en[i] - st[i]) > 1e-9) {
+                progress = u[i];
+                break;
+            }
+        }
+        struct rss6_quat qa = rss6_quat_from_rpy(
+            st[0] * RSS6_DEG2RAD, st[1] * RSS6_DEG2RAD, st[2] * RSS6_DEG2RAD);
+        struct rss6_quat qb = rss6_quat_from_rpy(
+            en[0] * RSS6_DEG2RAD, en[1] * RSS6_DEG2RAD, en[2] * RSS6_DEG2RAD);
+        struct rss6_quat q = rss6_quat_slerp(qa, qb, progress);
+        rss6_quat_to_rpy(q, roll, pitch, yaw);
+        return;
+    }
+    // Partial/disabled axes: fall back to independent continuous sampling.
+    // move_get_coord() is continuous across segment boundaries, so this can
+    // never produce the u jump that broke the old design.
+    int any = 0;
+    for (i = 0; i < 3; i++)
+        if (state[i]) any = 1;
     if (!any)
         return;  // caller keeps its fallback pose
-    // Progress must come from an axis actually moving in this segment (state
-    // 2).  An idle axis returns u=1 with start==end, which would freeze the
-    // slerp at the endpoint if picked first.
-    for (i = 0; i < 3; i++) {
-        double su, ss, se;
-        if (rss6_pose_segment(rs->pose_tq[i], abs_time, &ss, &se, &su) == 2) {
-            u = su;
-            break;
-        }
-    }
-    // Pose trapqs carry degrees (G1 A/B/C and RSS_POSE use degrees), while
-    // the quaternion helpers and rs->roll/pitch/yaw fallback use radians.
-    double r0 = state[0] ? start[0] * RSS6_DEG2RAD : fallback[0];
-    double p0 = state[1] ? start[1] * RSS6_DEG2RAD : fallback[1];
-    double y0 = state[2] ? start[2] * RSS6_DEG2RAD : fallback[2];
-    double r1 = state[0] ? end[0] * RSS6_DEG2RAD : fallback[0];
-    double p1 = state[1] ? end[1] * RSS6_DEG2RAD : fallback[1];
-    double y1 = state[2] ? end[2] * RSS6_DEG2RAD : fallback[2];
-    struct rss6_quat q0 = rss6_quat_from_rpy(r0, p0, y0);
-    struct rss6_quat q1 = rss6_quat_from_rpy(r1, p1, y1);
-    struct rss6_quat q = rss6_quat_slerp(q0, q1, u);
-    rss6_quat_to_rpy(q, roll, pitch, yaw);
+    *roll  = val[0] * RSS6_DEG2RAD;
+    *pitch = val[1] * RSS6_DEG2RAD;
+    *yaw   = val[2] * RSS6_DEG2RAD;
 }
 
 // Apply Sr = Rz(yaw)*Ry(pitch)*Rx(roll) to vector v, write to out.
@@ -281,9 +301,6 @@ rss6_stepper_calc_position(struct stepper_kinematics *sk, struct move *m,
     double roll = rs->roll, pitch = rs->pitch, yaw = rs->yaw;
     if (rs->pose_tq[0] != NULL || rs->pose_tq[1] != NULL
         || rs->pose_tq[2] != NULL) {
-        // Interpolate attitude along the segment with quaternion SLERP so the
-        // rotation follows a constant-rate geodesic (Euler-linear is neither
-        // uniform nor shortest-path for combined RPY moves).
         double abs_time = m->print_time + move_time;
         rss6_pose_slerp(rs, abs_time, &roll, &pitch, &yaw);
     }

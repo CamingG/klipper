@@ -27,6 +27,11 @@ class RSS6PoseAxis:
     def __init__(self, toolhead, motion_queuing, axis_id, init_pos, max_rate):
         self.axis_id = axis_id
         self.commanded_pos = init_pos
+        # Opt in to process_move() on every move, even when this axis' value
+        # is unchanged.  That appends a zero-distance "hold" segment so all
+        # three pose trapqs stay time-synchronized (fixes stepcompress crash
+        # on G1 A5 B3 C-2 where A does not move).
+        self.always_process_move = True
         self.max_rate = max_rate  # max |deg/s| (0 = unlimited)
         self.trapq = motion_queuing.allocate_trapq()
         self.trapq_append = motion_queuing.lookup_trapq_append()
@@ -47,8 +52,17 @@ class RSS6PoseAxis:
         # state at accel/cruise/decel boundaries.
         total_t = move.accel_t + move.cruise_t + move.decel_t
         start_pos = move.start_pos[ea_index]
-        axis_d = move.end_pos[ea_index] - start_pos
-        axis_v = axis_d / total_t if total_t > 0. else 0.
+        # Use the SAME accel/cruise/decel profile as the main move, scaled by
+        # this axis' direction ratio -- exactly how Klipper's extruder and
+        # manual_stepper append extra-axis trapq moves.  A constant-velocity
+        # segment here would interpolate A/B/C linearly in TIME while XYZ
+        # follows its trapezoid; itersolve then computes step times from the
+        # main move's distance profile and the mismatch bunches steps into the
+        # same clock tick -> stepcompress "Invalid sequence".
+        axis_r = move.axes_r[ea_index]
+        accel = move.accel * axis_r
+        start_v = move.start_v * axis_r
+        cruise_v = move.cruise_v * axis_r
 
         # A pure attitude move has no XYZ component, so the main trapq has no
         # active axis and itersolve would skip all six rss6 steppers.  Append
@@ -67,9 +81,9 @@ class RSS6PoseAxis:
             move._rss6_pose_dummy_added = True
 
         self.trapq_append(self.trapq, print_time,
-                          total_t, 0., 0.,
+                          move.accel_t, move.cruise_t, move.decel_t,
                           start_pos, 0., 0., 1., 0., 0.,
-                          axis_v, axis_v, 0.)
+                          start_v, cruise_v, accel)
         self.commanded_pos = move.end_pos[ea_index]
 
     def calc_junction(self, prev_move, move, ea_index):
@@ -209,6 +223,10 @@ class RSS6Kinematics:
                                desc=self.cmd_RSS_STATUS_help)
         gcode.register_command('RSS_CALC', self.cmd_RSS_CALC,
                                desc=self.cmd_RSS_CALC_help)
+        # Expose rss6 as a printer object so web clients (webhooks
+        # objects/query) can read structured live state without parsing
+        # RSS_STATUS text.
+        self.printer.add_object('rss6', self)
         logging.info(
             "rss6: initialized pose=(%.3f, %.3f, %.3f) "
             "home=(%.3f, %.3f, %.3f)", self.roll, self.pitch,
@@ -256,12 +274,25 @@ class RSS6Kinematics:
             raise move.move_error("rss6: pose unreachable")
 
     def get_status(self, eventtime):
+        # Global RSS_POSE attitude (set via RSS_POSE).
+        pose_global = {'roll': self.roll, 'pitch': self.pitch,
+                       'yaw': self.yaw}
+        # Live virtual attitude axes driven by G1 A/B/C (degrees).  When
+        # pose_axes are enabled these are the effective roll/pitch/yaw used
+        # by the per-step IK; otherwise fall back to the global posture.
+        pose_cmd = {}
+        for idx, aid in enumerate(('A', 'B', 'C')):
+            pa = self.pose_axes.get(aid)
+            pose_cmd[aid] = pa.commanded_pos if pa is not None else (
+                pose_global[('roll', 'pitch', 'yaw')[idx]])
         return {
             'homed_axes': '' if self.need_home else 'xyz',
             'axis_minimum': self.axes_min,
             'axis_maximum': self.axes_max,
             'roll': self.roll, 'pitch': self.pitch, 'yaw': self.yaw,
             'motor_angles': self._current_angles(degrees=True),
+            'pose_axes': pose_cmd,
+            'pose_axes_enabled': bool(self.pose_axes),
         }
 
     # Helpers -------------------------------------------------------------
